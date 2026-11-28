@@ -5,6 +5,7 @@ from pathlib import Path
 from core.store import now
 from services.evidence import publish
 from services.report_sources import source_reports
+from services.reporting import FORMAT_VERSION
 
 
 def register_source(store, attempt_id, event):
@@ -66,6 +67,19 @@ class DurablePublisher:
     def start(self):
         self.running = True
         with self.store.transaction() as db:
+            outdated = db.execute(
+                "SELECT session_id,detail FROM session_reports WHERE status='COMPLETED'"
+            ).fetchall()
+            for row in outdated:
+                if json.loads(row["detail"]).get("format_version") != FORMAT_VERSION:
+                    db.execute(
+                        "UPDATE jobs SET status='QUEUED',updated=? WHERE id=?",
+                        (now(), "session-report-" + row["session_id"]),
+                    )
+                    db.execute(
+                        "UPDATE session_reports SET status='QUEUED',retries=0,next_retry=0 WHERE session_id=?",
+                        (row["session_id"],),
+                    )
             db.execute(
                 "UPDATE session_reports SET status='RETRY',next_retry=0 WHERE status IN ('RUNNING','QUEUED')"
             )
@@ -240,6 +254,7 @@ class DurablePublisher:
             digest = hashlib.sha256(
                 json.dumps(
                     dict(
+                        format_version=FORMAT_VERSION,
                         attempts=[t["id"] for _, t in selected],
                         sources=sources,
                         statuses=[

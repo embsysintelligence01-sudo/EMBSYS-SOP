@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Find authoritative final reports without browsing internal activity folders."""
 
-import argparse, json, sqlite3, subprocess
+import argparse, json, sqlite3, subprocess, os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +37,7 @@ if __name__ == "__main__":
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=dict(os.environ, GIO_USE_VFS="local"),
             )
         else:
             raise SystemExit("No finalized report available for this selection")

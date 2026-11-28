@@ -51,11 +51,13 @@ independent-development interface; it is not the persistent production queue.
 After manual testing, close the manual controller and restore the service with
 `systemctl --user start embsys-sop.service`.
 
-The production ledger is `runtime/production/queue.sqlite3`. Evidence is retained
-under `runtime/production/sessions/<Loan ID>/<session ID>/<activity ID>/<attempt ID>/`;
-published PDFs are in each attempt's `reports/` directory. Reset creates a new
+The production ledger is `runtime/production/queue.sqlite3`. New evidence is retained
+under `runtime/production/sessions/<Loan ID>/<dated session ID>/<workflow>/<attempt ID>/`;
+the single final PDF is in the session's `reports/` directory. Reset creates a new
 attempt and preserves the preceding directory. Legacy evidence stays in its
 original engine locations and is not silently assigned to a new loan.
+See [Phase 2 report/storage operation](PHASE2_REPORT_STORAGE.md) for final filenames,
+report lookup, portable exports and additive historical migration.
 
 The software and local environments are provisioned on this PC. To reproduce
 from the existing working environments, run `./deployment/install.sh`.

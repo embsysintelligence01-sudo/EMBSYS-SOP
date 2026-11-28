@@ -3,7 +3,9 @@
 from pathlib import Path
 from io import BytesIO
 from urllib.parse import urlsplit, unquote, quote
-import hashlib, os, tempfile
+import hashlib, os, tempfile, re
+
+FORMAT_VERSION = 3
 
 
 def local_target(uri, parent):
@@ -86,12 +88,16 @@ def cover_pdf(session, manifests, title):
         white,
     )
     y = h - 135
-    for label, value in [
+    identity_rows = [
         ("Loan ID", session["loan_id"]),
         ("Session ID", session["id"]),
         ("Created", clock(session["created"])),
-        ("Historical pledge", session.get("pledge_id") or session.get("linkage")),
-    ]:
+    ]
+    if session.get("kind") == "release":
+        identity_rows.append(
+            ("Historical pledge", session.get("pledge_id") or session.get("linkage"))
+        )
+    for label, value in identity_rows:
         y -= text(label + ": " + str(value), 28, y, 10, bold=label == "Loan ID") + 9
     y -= 12
     for m in manifests:
@@ -109,13 +115,15 @@ def cover_pdf(session, manifests, title):
             "Execution: "
             + m["workflow_status"]
             + " | Evidence: "
-            + m["evidence_status"],
+            + m.get("summary_evidence_status", m["evidence_status"]),
             40,
             y - 35,
             9,
             width=w - 80,
         )
         text("Attempt: " + m["attempt_id"], 40, y - 55, 8, width=w - 80)
+        if m.get("source_audit_warning"):
+            text(m["source_audit_warning"], 40, y - 90, 7, width=w - 80)
         text(
             "Started: "
             + clock(m.get("started"))
@@ -175,8 +183,28 @@ def build_session_pdf(destination, session, manifests, sources):
     )
 
     destination = Path(destination)
+    display_manifests = [dict(m) for m in manifests]
+    # Preserve stored engine verification verbatim. A review warning already in
+    # the original report must not disappear behind a cleaner cover status.
+    for manifest in display_manifests:
+        if (
+            manifest["activity"]["engine"] == "purity"
+            and manifest["evidence_status"] == "VERIFIED"
+        ):
+            texts = [
+                "\n".join(
+                    page.extract_text() or "" for page in PdfReader(ref["path"]).pages
+                )
+                for ref in sources
+                if ref.get("role") == "purity"
+            ]
+            if any(re.search(r"\bJ\d+\??\s+REVIEW REQUIRED\b", text) for text in texts):
+                manifest["summary_evidence_status"] = "REVIEW_REQUIRED"
+                manifest["source_audit_warning"] = (
+                    "Source report requires review. Original engine status: VERIFIED; retained for audit."
+                )
     writer = PdfWriter()
-    cover = PdfReader(cover_pdf(session, manifests, destination.name))
+    cover = PdfReader(cover_pdf(session, display_manifests, destination.name))
     writer.append(cover)
     mappings = {}
     offsets = []
@@ -257,10 +285,20 @@ def build_session_pdf(destination, session, manifests, sources):
         if os.path.exists(temporary):
             os.unlink(temporary)
     return dict(
+        format_version=FORMAT_VERSION,
         path=str(destination),
         pages=expected,
         bytes=destination.stat().st_size,
         sha256=hashlib.sha256(destination.read_bytes()).hexdigest(),
         sources=included,
         links=links,
+        summary_evidence=[
+            dict(
+                attempt_id=m["attempt_id"],
+                engine_status=m["evidence_status"],
+                displayed_status=m.get("summary_evidence_status", m["evidence_status"]),
+                warning=m.get("source_audit_warning"),
+            )
+            for m in display_manifests
+        ],
     )

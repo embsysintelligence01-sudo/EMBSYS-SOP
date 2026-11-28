@@ -1,5 +1,9 @@
 # EMBSYS SOP
 
+Phase 2 preserves the existing engine PDF designs and publishes one final report
+per logical session. See [report storage and operation](docs/PHASE2_REPORT_STORAGE.md)
+and [Phase 2 validation](docs/PHASE2_VALIDATION.md).
+
 The persistent three-engine application starts with `python3 main.py --mode production --hardware virtual`. Open **http://127.0.0.1:8765** for the queue and run `python3 ui/virtual_panel.py` separately for START/STOP/RESET.
 
 Read the [production installation guide](docs/PRODUCTION_INSTALLATION.md), [architecture](docs/PRODUCTION_ARCHITECTURE.md), [engine integration report](docs/PRODUCTION_ENGINE_INTEGRATION.md), [dependencies](docs/PRODUCTION_DEPENDENCIES.md), [migration report](docs/PRODUCTION_MIGRATION_CLEANUP.md), [test results](docs/PRODUCTION_TEST_RESULTS.md) and [remaining physical validation](docs/PRODUCTION_KNOWN_LIMITATIONS.md).

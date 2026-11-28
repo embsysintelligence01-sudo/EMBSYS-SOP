@@ -327,3 +327,52 @@ class PublicationTests(unittest.TestCase):
             while time.monotonic() < until and self.state()["status"] != "COMPLETED":
                 time.sleep(0.02)
         self.assertEqual(self.state()["status"], "COMPLETED", self.state())
+
+    def test_summary_flags_original_report_review_without_rewriting_engine_status(self):
+        aid, manifest, source, event = self.attempt(self.activity(["purity"])[0])
+        data = json.loads(manifest.read_text())
+        data["evidence_status"] = "VERIFIED"
+        publish(manifest, data)
+        c = canvas.Canvas(str(source))
+        c.drawString(40, 740, "J1")
+        c.drawString(40, 720, "REVIEW REQUIRED")
+        c.save()
+        self.publisher.submit(aid, event)
+        text = PdfReader(self.state()["path"]).pages[0].extract_text()
+        self.assertIn("Evidence: REVIEW_REQUIRED", text)
+        self.assertIn("Original engine status: VERIFIED", text)
+        self.assertEqual(
+            json.loads(manifest.read_text())["evidence_status"], "VERIFIED"
+        )
+
+    def test_report_format_upgrade_republishes_from_retained_sources(self):
+        from services.reporting import FORMAT_VERSION
+
+        aid, manifest, source, event = self.attempt(self.activity(["purity"])[0])
+        self.publisher.submit(aid, event)
+        old = self.state()
+        detail = json.loads(old["detail"])
+        detail["format_version"] = 0
+        with self.store.transaction() as db:
+            db.execute(
+                "UPDATE session_reports SET detail=?,digest='old-format' WHERE session_id=?",
+                (json.dumps(detail), old["session_id"]),
+            )
+        self.publisher.start()
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            if (
+                self.state()["status"] == "COMPLETED"
+                and json.loads(self.state()["detail"]).get("format_version")
+                == FORMAT_VERSION
+            ):
+                break
+            time.sleep(0.02)
+        self.assertEqual(
+            json.loads(self.state()["detail"])["format_version"], FORMAT_VERSION
+        )
+        self.assertTrue(
+            (
+                Path(old["path"]).parent / "history/old-format" / Path(old["path"]).name
+            ).is_file()
+        )
