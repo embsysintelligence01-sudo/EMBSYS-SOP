@@ -267,8 +267,14 @@ def export_session(directory, work, recorder, flow, finish_t, status, exe, seali
     if testing:
         source = Path(testing['directory']) / 'report.pdf'
         if source.is_file():
-            shutil.copy2(source, directory / 'jewel_testing_report.pdf')
-            testing['report'] = 'jewel_testing_report.pdf'
+            if getattr(flow, 'central_report_publication', False):
+                # Production merger owns report assembly. Keep the original source
+                # reference; independent development retains its existing export.
+                import os
+                testing['report'] = os.path.relpath(source, directory)
+            else:
+                shutil.copy2(source, directory / 'jewel_testing_report.pdf')
+                testing['report'] = 'jewel_testing_report.pdf'
     purity_status = (testing or {}).get('evidence_status', 'INCOMPLETE')
     if testing and not testing.get('evidence_status'):
         # Legacy result dictionaries provide no verification proof. Preserve

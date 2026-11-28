@@ -28,11 +28,23 @@ def publish(path, value):
 
 
 def attempt_directory(root, activity, attempt_id):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    created = activity.get("session_created", activity.get("created", ""))
+    timestamp = (
+        datetime.fromisoformat(created)
+        .astimezone(ZoneInfo("Asia/Kolkata"))
+        .strftime("%Y%m%d-%H%M%S")
+        if created
+        else ""
+    )
+    session = (timestamp + "_" if timestamp else "") + activity["session_id"]
+    workflow = {
+        "purity": "purity-testing",
+        "packet": "packet-sealing",
+        "releasing": "packet-releasing",
+    }[activity["engine"]]
     return (
-        Path(root)
-        / "sessions"
-        / activity["loan_id"]
-        / activity["session_id"]
-        / activity["id"]
-        / attempt_id
+        Path(root) / "sessions" / activity["loan_id"] / session / workflow / attempt_id
     )

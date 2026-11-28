@@ -113,6 +113,7 @@ class PledgeAdapter:
                 handoff=handoff,
                 output_root=directory / "sealing",
                 visualization=self.debug,
+                central_reports=True,
             )
             worker.notice.connect(lambda text: self.notice(aid, text))
             worker.failed.connect(lambda text: self.failed(aid, text))
@@ -254,6 +255,17 @@ class PledgeAdapter:
             evidence_status="REVIEW_REQUIRED" if aid in self.errors else status,
             reports=plain(result),
             error=self.errors.get(aid),
+        )
+        from services.report_sources import source_reports
+
+        value["source_reports"] = source_reports(
+            message["activity"]["engine"],
+            result,
+            (
+                getattr(getattr(self.purity, "continuous_monitor", None), "tests", None)
+                if message["activity"]["engine"] == "purity"
+                else None
+            ),
         )
         publish(Path(message["directory"]) / "engine_result.json", value)
         self.finished.add(aid)
@@ -427,6 +439,9 @@ class ReleaseAdapter:
             historical_pledge_id=self.current["activity"].get("pledge_id"),
             linkage=self.current["activity"].get("linkage"),
         )
+        from services.report_sources import source_reports
+
+        value["source_reports"] = source_reports("releasing", self.paths)
         publish(
             Path(self.current["directory"]) / "engine_result.json",
             dict(event="finished", attempt_id=self.current["attempt_id"], **value),

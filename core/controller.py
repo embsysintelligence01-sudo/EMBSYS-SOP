@@ -168,6 +168,9 @@ class Controller:
                 next=next_row,
                 queue=queue_rows,
                 jobs=jobs,
+                reports=self.store.rows(
+                    "SELECT * FROM session_reports ORDER BY updated DESC LIMIT 100"
+                ),
                 fault=self.fault,
                 enabled=list(self.settings.enabled),
                 mode=self.settings.mode,
@@ -590,7 +593,7 @@ class Controller:
                         ),
                     )
                 db.execute(
-                    "UPDATE jobs SET status='COMPLETED',updated=?,detail=? WHERE attempt_id=?",
+                    "UPDATE jobs SET status='COMPLETED',updated=?,detail=? WHERE attempt_id=? AND kind='ENGINE_FINALIZATION'",
                     (now(), json.dumps(event.get("reports", {})), attempt_id),
                 )
                 self.store.event(
@@ -608,12 +611,21 @@ class Controller:
             )
             publish(path, manifest)
             self.publisher.submit(attempt_id, event)
-            held = not getattr(host, "retiring", False) and any(
-                a["session_id"] == host.session_id
-                and a["engine"] == "packet"
-                and a["linked"]
-                and a["status"] == "PENDING"
-                for a in self.store.queue()
+            held = not getattr(host, "retiring", False) and (
+                any(
+                    a["session_id"] == host.session_id
+                    and a["engine"] == "packet"
+                    and a["linked"]
+                    and a["status"] == "PENDING"
+                    for a in self.store.queue()
+                )
+                or bool(
+                    self.store.rows(
+                        "SELECT t.id FROM attempts t JOIN activities a ON a.id=t.activity_id "
+                        "WHERE a.session_id=? AND t.id!=? AND t.status IN ('STARTING','RUNNING','STOPPING','FINALIZING')",
+                        (host.session_id, attempt_id),
+                    )
+                )
             )
             if not held and not (
                 self.active

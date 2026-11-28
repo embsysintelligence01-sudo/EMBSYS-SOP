@@ -20,6 +20,13 @@ def main():
     logs.mkdir(exist_ok=True)
     checks = [
         (
+            "purity-only-replay",
+            "controller",
+            ROOT,
+            ["deployment/replay_acceptance.py", "--engine", "purity"],
+            [ROOT],
+        ),
+        (
             "purity-diagnostics",
             "purity",
             ROOT,

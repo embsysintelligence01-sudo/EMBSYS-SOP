@@ -8,13 +8,14 @@ ROOT = Path(__file__).resolve().parents[1]
 old = json.loads((ROOT / "configs/packet_releasing_snapshot.json").read_text())
 changes = {}
 allowed = {
+    "engines/sealing/evidence.py": "Production-only central publication references purity source without copying it; original report renderer and verification unchanged; independent export defaults retained.",
     'engines/PacketReleasing/automated_app/packet_cut/desktop/automation.py':'Default-on visualization config only; detection/verification configuration unchanged.',
     'engines/PacketReleasing/automated_app/packet_cut/desktop/release_observer.py':'Skip final live-preview overlay assembly in production; independent checks and stage evidence generation unchanged.',
     'engines/PacketReleasing/automated_app/tests/test_release_performance.py':'Verify headless preview suppression retains hand/scissor detection and cutting photos.',
 
     "engines/PacketReleasing/automated_app/packet_cut/desktop/ocr.py": "Optional explicit offline OCR model directories; recognition, preprocessing and confidence rules unchanged.",
     "engines/purity/tracker.py": "Optional preview rendering, development autoconnect flag; default worker processing unchanged.",
-    "engines/sealing/workflow.py": "Attempt-scoped output root, actual capture-release barrier, optional live preview; evidence drawing remains active.",
+    "engines/sealing/workflow.py": "Attempt-scoped output root, capture-release barrier, optional preview and production-only report publication flag; detection and evidence rules unchanged.",
     "engines/PacketReleasing/automated_app/packet_cut/desktop/worker.py": "Actual acquisition-release signal before finalization, optional preview conversion, bounded diagnostic snapshot.",
     "engines/Jeweltracker/tests/test_classification_crop.py": "Test current cropped detector coordinate restoration instead of outdated whole-frame input assumption.",
     "engines/Jeweltracker/tests/test_departure_trigger_removed.py": "Keep rubbing verification gated while independently testing the existing jewel-placement baseline.",

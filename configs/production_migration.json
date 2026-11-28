@@ -53,8 +53,13 @@
     },
     "engines/sealing/workflow.py": {
       "before": "18f1099db4971ff81f89c718a2721375c55e9ad4fff6f731c7d22ac33730465c",
-      "after": "69a9d4c75c3c0ad894c9c66de35b4af9533872c08f072cd569a47a21a67c37e6",
-      "reason": "Attempt-scoped output root, actual capture-release barrier, optional live preview; evidence drawing remains active."
+      "after": "9ae67d71fb6c812709165ab8977004a6394c51078e8f8a171ae6592a4051057b",
+      "reason": "Attempt-scoped output root, capture-release barrier, optional preview and production-only report publication flag; detection and evidence rules unchanged."
+    },
+    "engines/sealing/evidence.py": {
+      "before": "22cf3be9a34b8b12e91416a5ab3e353d6fc8f30bfc0ec505a53f587c9b0066f9",
+      "after": "47b4980784b7318431840b04adc111b212926d702a36891730552a19734f30ce",
+      "reason": "Production-only central publication references purity source without copying it; original report renderer and verification unchanged; independent export defaults retained."
     }
   },
   "preserved_environment": "Windows experiment environment relocated intact to runtime/preserved-windows-environment; original path is a compatibility link",

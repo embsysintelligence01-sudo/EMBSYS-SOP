@@ -41,11 +41,12 @@ class PacketWorker(QtCore.QThread):
     exported = QtCore.pyqtSignal(object)
     failed = QtCore.pyqtSignal(str)
 
-    def __init__(self, source, roi, parent=None, *, handoff=None, output_root=None, visualization=True):
+    def __init__(self, source, roi, parent=None, *, handoff=None, output_root=None, visualization=True, central_reports=False):
         super().__init__(parent)
         self.source, self.roi_points = source, roi
         self.handoff = handoff
         self.output_root = Path(output_root) if output_root is not None else None
+        self.central_reports = central_reports
         self.visualization = visualization
         self.handoff_initialized = False
         self.commands = Queue()
@@ -152,6 +153,7 @@ class PacketWorker(QtCore.QThread):
             self.grabber.on_frame = recorder.offer
             if self.handoff:
                 self.flow = PackingFlow([tr.id for tr in self.tracker.tracks])
+                self.flow.central_report_publication = self.central_reports
                 self.flow.testing_session = self._testing_snapshot()
                 self.flow.identity_statuses = {j.get('id'): j.get('identity_status', 'UNCERTAIN')
                     for j in self.flow.testing_session.get('jewels', []) if j.get('id') is not None}
@@ -245,6 +247,7 @@ class PacketWorker(QtCore.QThread):
                     self.capture = False
                     if self.flow is None:
                         self.flow = PackingFlow([tr.id for tr in self.tracker.tracks])
+                        self.flow.central_report_publication = self.central_reports
                     if self.handoff:
                         self.flow.testing_session = self._testing_snapshot()
                         self.flow.identity_statuses = {j.get('id'): j.get('identity_status', 'UNCERTAIN')

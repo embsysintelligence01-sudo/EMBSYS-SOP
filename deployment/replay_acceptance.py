@@ -26,7 +26,9 @@ def wait(controller, predicate, seconds=90):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--engine", choices=("releasing", "packet", "linked"), default="releasing"
+        "--engine",
+        choices=("purity", "releasing", "packet", "linked"),
+        default="releasing",
     )
     parser.add_argument(
         "--scenario",
@@ -49,7 +51,17 @@ out.release()
             str(interpreter("releasing")),
             "-c",
             code,
-            str(ROOT / "engines/PacketReleasing/packet_cut_outputs/baseline_frame.jpg"),
+            (
+                str(
+                    ROOT
+                    / "runtime/regression-assets/captures/20261026_105116_capture.jpg"
+                )
+                if args.engine == "packet"
+                else str(
+                    ROOT
+                    / "engines/PacketReleasing/packet_cut_outputs/baseline_frame.jpg"
+                )
+            ),
             str(video),
             args.engine,
         ],
@@ -87,7 +99,8 @@ out.release()
                 120,
             )
             startup = time.monotonic() - started
-            time.sleep(4)
+            observation_seconds = 12 if args.engine == "packet" else 4
+            time.sleep(observation_seconds)
             attempt_id = controller.active["attempt_id"]
             if args.scenario == "debug-close":
                 from services.evidence import publish
@@ -125,7 +138,7 @@ out.release()
                     confirmed=interrupted,
                 )
             wait(controller, lambda: controller.active is None)
-            released = time.monotonic() - started - startup - 4
+            released = time.monotonic() - started - startup - observation_seconds
             terminal = "INTERRUPTED" if interrupted else "COMPLETED"
             wait(
                 controller,
@@ -161,6 +174,22 @@ out.release()
             ),
             60,
         )
+        required_sessions = {
+            item["manifest"]["activity"]["session_id"]
+            for item in results
+            if item["attempt"]["status"] == "COMPLETED"
+        }
+        wait(
+            controller,
+            lambda: all(
+                store.rows(
+                    "SELECT session_id FROM session_reports WHERE session_id=? AND status='COMPLETED'",
+                    (sid,),
+                )
+                for sid in required_sessions
+            ),
+            60,
+        )
         if args.scenario == "cache":
             assert (
                 results[0]["host_pid"] == results[1]["host_pid"]
@@ -180,6 +209,27 @@ out.release()
                     manifest["activity"]["loan_id"]
                     in PdfReader(str(pdf)).pages[0].extract_text()
                 )
+                expected_name = {
+                    "purity": "Purity_Report.pdf",
+                    "packet": "Sealing_Report.pdf",
+                    "linked": "Pledge_Report.pdf",
+                    "releasing": "Release_Report.pdf",
+                }[args.engine]
+                assert pdf.name == expected_name, str(pdf)
+                assert (
+                    len(list(pdf.parent.glob("*.pdf"))) == 1
+                ), "Multiple final reports"
+                from services.reporting import validate_links
+
+                assert all(link["exists"] for link in validate_links(pdf, base))
+        if args.engine == "linked":
+            assert (
+                results[0]["manifest"]["session_report"]["path"]
+                == results[1]["manifest"]["session_report"]["path"]
+            )
+            assert not list(
+                base.rglob("jewel_testing_report.pdf")
+            ), "Production copied purity report into sealing"
         report = dict(
             engine=args.engine,
             scenario=args.scenario,
