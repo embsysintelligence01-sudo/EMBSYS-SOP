@@ -16,7 +16,7 @@ samples remain local under ignored `outputs/phase2/` and `runtime/validation/`.
 | Desktop integration | 50 run; passed, 2 environment-specific skips |
 | Shared identity/camera handoff | 4 passed |
 | Production sealing export without purity copy | 1 passed |
-| Session publication, retries, restart, reset, portable export and status provenance | 15 passed |
+| Session publication, retries, restart, reset, portable export and status provenance | 16 passed |
 | Real workers: purity-only, standalone sealing, linked pledge, release | Passed on recorded input |
 | Native RESET and deliberate engine crash recovery | Passed in isolated replay |
 | Debug viewer closure during linked acquisition | Passed |
@@ -50,6 +50,17 @@ retention policies are unchanged. The pre-migration production inventory was
 25 PDFs / 44 pages / 535,348 bytes. Before/after inventories and final merge timings
 are recorded in `outputs/phase2/`; source counts and file sizes are checked there.
 Publication timing is recorded per session in `session-report.json` and the ledger.
+After additive migration and preservation of superseded summary versions, the
+production inventory was 35 PDFs / 84 pages / 1,341,485 bytes. All 79 pre-existing
+image/video files still existed with their original sizes. Final publication took
+0.022–0.165 seconds across the five migrated sessions.
+
+Five fixture runs compared the previous branch's copy/merge publication with the
+new session merger using the same existing source PDFs. Median publication time
+was 0.0278 seconds before and 0.0269 seconds after: effectively similar at this
+scale. The useful change is fewer duplicate outputs and durable background
+publication, not a claimed inference/analysis speedup. Original engine report
+rendering and model analysis were excluded from this timing comparison.
 
 ## Local sample artifacts
 

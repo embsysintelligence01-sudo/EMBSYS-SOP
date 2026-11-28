@@ -31,7 +31,7 @@
     "standalone-sealing-replay",
     "virtual-panel"
   ],
-  "result_sha256": "0342558a3b05eda83246a3a63b80a6a287a45cec246531a0aab6646dee5cda38",
+  "result_sha256": "f07b60bab9fb7ad291f402711c7702ed075426ecfaa4871cbe5ac92d102114a4",
   "source_migration_sha256": "7abd6026aac4cd46209623c336df16eeebb9057a90913b7a9898075d0073f058",
   "physical_hardware_validation": "PENDING - not inferred from replay",
   "backup_branch": "backup/pre-production-20261128"

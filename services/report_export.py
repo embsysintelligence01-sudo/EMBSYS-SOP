@@ -13,6 +13,10 @@ def export_report(report, destination):
     report = Path(report).resolve()
     destination = Path(destination).resolve()
     root = report.parent.parent
+    for parent in report.parents:
+        if (parent / "session-report.json").is_file():
+            root = parent.parent
+            break
     if destination.exists():
         raise FileExistsError("Export destination already exists")
     destination.parent.mkdir(parents=True, exist_ok=True)

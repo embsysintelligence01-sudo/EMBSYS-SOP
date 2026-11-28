@@ -70,6 +70,8 @@ are authoritative through the `session_reports` ledger and `session-report.json`
 legacy activity PDFs remain historical artifacts. Reset creates a distinct attempt.
 If a newer attempt supersedes an already published final, the old final is
 preserved in history and its historical attempt pointer is retained.
+Relative video links are rebased for the historical PDF's location; historical
+attempt reports can also be exported with their original media.
 
 Native capture buffers, `.work`, `.simple-staging` and pending-recovery files stay
 in the original engine processing locations, separate from the final report

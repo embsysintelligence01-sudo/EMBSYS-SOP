@@ -27,4 +27,4 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 | linked-debug-close-replay | PASSED | 31.62 |  · outputs/production-validation/linked-debug-close-replay.log |
 | release-regression | PASSED | 28.85 | Ran 94 tests in 21.848s; OK (skipped=1) · outputs/production-validation/release-regression.log |
 | http-service-recovery | PASSED | 10.45 |  · outputs/production-validation/http-service-recovery.log |
-| publication-jobs | PASSED | 5.18 | Ran 15 tests in 4.965s; OK · outputs/production-validation/publication-jobs.log |
+| publication-jobs | PASSED | 5.89 | Ran 16 tests in 5.647s; OK · outputs/production-validation/publication-jobs.log |

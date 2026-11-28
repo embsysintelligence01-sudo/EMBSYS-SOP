@@ -323,10 +323,9 @@ class DurablePublisher:
         archive.mkdir(parents=True, exist_ok=True)
         preserved = archive / target.name
         if not preserved.exists():
-            try:
-                os.link(target, preserved)
-            except OSError:
-                shutil.copy2(target, preserved)
+            from services.reporting import archive_pdf
+
+            archive_pdf(target, preserved)
         for old in json.loads(state["detail"]).get("attempts", []):
             path = Path(old["manifest"])
             if path.exists() and old["id"] not in [t["id"] for _, t in selected]:

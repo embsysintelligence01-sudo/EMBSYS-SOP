@@ -173,6 +173,58 @@ def validate_links(pdf, allowed_root=None):
     return links
 
 
+def archive_pdf(source, destination, source_parent=None):
+    """Keep historical pages while relocating their relative evidence links."""
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import NameObject, TextStringObject
+    import shutil
+
+    source, destination = Path(source), Path(destination)
+    source_parent = Path(source_parent) if source_parent is not None else source.parent
+    reader = PdfReader(source)
+    local = [
+        uri
+        for page in reader.pages
+        for _, _, uri in annotations(page)
+        if local_target(uri, source_parent) is not None and not urlsplit(uri).scheme
+    ]
+    if not local:
+        try:
+            os.link(source, destination)
+        except OSError:
+            shutil.copy2(source, destination)
+        return
+    writer = PdfWriter()
+    writer.append(reader)
+    fd, temporary = tempfile.mkstemp(
+        prefix=".history-", suffix=".pdf", dir=destination.parent
+    )
+    try:
+        for page in writer.pages:
+            for _, action, uri in annotations(page):
+                target = local_target(uri, source_parent)
+                if target is not None:
+                    action[NameObject("/URI")] = TextStringObject(
+                        quote(
+                            Path(
+                                os.path.relpath(target, destination.parent)
+                            ).as_posix(),
+                            safe="/.-_~",
+                        )
+                    )
+        with os.fdopen(fd, "wb") as stream:
+            writer.write(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if any(not link["exists"] for link in validate_links(temporary)):
+            raise ValueError("Historical report relocation broke an evidence link")
+        os.replace(temporary, destination)
+    finally:
+        writer.close()
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def build_session_pdf(destination, session, manifests, sources):
     from pypdf import PdfReader, PdfWriter
     from pypdf.generic import (

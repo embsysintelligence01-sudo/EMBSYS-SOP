@@ -376,3 +376,18 @@ class PublicationTests(unittest.TestCase):
                 Path(old["path"]).parent / "history/old-format" / Path(old["path"]).name
             ).is_file()
         )
+
+    def test_historical_report_keeps_video_links_after_reset_publication(self):
+        activity = self.activity(["purity"])[0]
+        aid, manifest, source, event = self.attempt(activity, link=True)
+        self.publisher.submit(aid, event)
+        newer = self.attempt(activity, ordinal=2, link=True)
+        self.publisher.submit(newer[0], newer[3])
+        archived = Path(json.loads(manifest.read_text())["session_report"]["path"])
+        self.assertTrue(all(x["exists"] for x in validate_links(archived, self.root)))
+        from services.report_export import export_report
+
+        exported = export_report(archived, self.root / "old-attempt-export")
+        self.assertTrue(
+            all(x["exists"] for x in validate_links(exported, exported.parent))
+        )

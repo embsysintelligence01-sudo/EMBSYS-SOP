@@ -163,8 +163,8 @@
   {
     "check": "publication-jobs",
     "status": "PASSED",
-    "seconds": 5.18,
-    "summary": "Ran 15 tests in 4.965s; OK",
+    "seconds": 5.89,
+    "summary": "Ran 16 tests in 5.647s; OK",
     "log": "outputs/production-validation/publication-jobs.log"
   }
 ]
