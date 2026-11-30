@@ -31,13 +31,14 @@
     "release-imports",
     "release-regression",
     "releasing-replay",
+    "report-downloads",
     "reset-replay",
     "sealing-regression",
     "source-model-integrity",
     "standalone-sealing-replay",
     "virtual-panel"
   ],
-  "result_sha256": "03ca2ddbc3f3bfc6219b9a5ff290f89b1a2038f14e7c64e01e3514184eeb6971",
+  "result_sha256": "cd157d4510e0fa7b7ab1b4e872f2aeb0a064ffd6552fce981eda5eb363b99276",
   "source_migration_sha256": "66d033a772666c7f0329a7b4315a0eeb19eea9d4420fd1478a6b454117c00489",
   "physical_hardware_validation": "PENDING - not inferred from replay",
   "backup_branch": "backup/pre-production-20261128"

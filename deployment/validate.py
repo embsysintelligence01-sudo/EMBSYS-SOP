@@ -97,6 +97,21 @@ def main():
             [ROOT],
         ),
         (
+            "report-downloads",
+            "controller",
+            ROOT,
+            [
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "tests",
+                "-p",
+                "test_report_downloads.py",
+            ],
+            [ROOT / "tests", ROOT],
+        ),
+        (
             "controller-api",
             "controller",
             ROOT,

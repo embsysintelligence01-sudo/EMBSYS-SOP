@@ -24,7 +24,7 @@ python3 ui/virtual_panel.py
 
 `main.py` uses the local controller environment automatically if needed. Only one
 controller can own the same production runtime. Uvicorn uses one worker. The
-browser schedules/removes never-started activities; START/STOP/confirmed RESET
+browser schedules/removes never-started activities and downloads finalized reports; START/STOP/confirmed RESET
 come from the virtual hardware panel. No activity automatically starts after
 STOP. Closing the browser or panel leaves the controller and engine running.
 Do not run another manually started backend when the service is already active.
@@ -56,7 +56,9 @@ under `runtime/production/sessions/<Loan ID>/<dated session ID>/<workflow>/<atte
 the single final PDF is in the session's `reports/` directory. Reset creates a new
 attempt and preserves the preceding directory. Legacy evidence stays in its
 original engine locations and is not silently assigned to a new loan.
-See [Phase 2 report/storage operation](PHASE2_REPORT_STORAGE.md) for final filenames,
+The queue’s **Report** column provides final PDF and portable evidence ZIP downloads.
+See [browser report downloads](REPORT_DOWNLOADS.md) for availability and video playback,
+and [Phase 2 report/storage operation](PHASE2_REPORT_STORAGE.md) for final filenames,
 report lookup, portable exports and additive historical migration.
 
 The software and local environments are provisioned on this PC. To reproduce

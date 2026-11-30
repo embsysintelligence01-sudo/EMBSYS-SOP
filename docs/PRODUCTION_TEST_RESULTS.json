@@ -105,13 +105,6 @@
     "log": "outputs/production-validation/http-service-recovery.log"
   },
   {
-    "check": "publication-jobs",
-    "status": "PASSED",
-    "seconds": 5.89,
-    "summary": "Ran 16 tests in 5.647s; OK",
-    "log": "outputs/production-validation/publication-jobs.log"
-  },
-  {
     "check": "desktop-integration",
     "status": "PASSED",
     "seconds": 19.37,
@@ -131,13 +124,6 @@
     "seconds": 29.27,
     "summary": "Ran 94 tests in 22.318s; OK (skipped=1)",
     "log": "outputs/production-validation/release-regression.log"
-  },
-  {
-    "check": "source-model-integrity",
-    "status": "PASSED",
-    "seconds": 9.09,
-    "summary": "",
-    "log": "outputs/production-validation/source-model-integrity.log"
   },
   {
     "check": "headless-handoff",
@@ -203,10 +189,31 @@
     "log": "outputs/production-validation/operational-readiness.log"
   },
   {
+    "check": "report-downloads",
+    "status": "PASSED",
+    "seconds": 3.22,
+    "summary": "Ran 8 tests in 2.750s; OK",
+    "log": "outputs/production-validation/report-downloads.log"
+  },
+  {
     "check": "controller-api",
     "status": "PASSED",
-    "seconds": 4.58,
-    "summary": "Ran 23 tests in 4.149s; OK",
+    "seconds": 4.93,
+    "summary": "Ran 23 tests in 4.491s; OK",
     "log": "outputs/production-validation/controller-api.log"
+  },
+  {
+    "check": "source-model-integrity",
+    "status": "PASSED",
+    "seconds": 15.11,
+    "summary": "",
+    "log": "outputs/production-validation/source-model-integrity.log"
+  },
+  {
+    "check": "publication-jobs",
+    "status": "PASSED",
+    "seconds": 6.54,
+    "summary": "Ran 16 tests in 6.151s; OK",
+    "log": "outputs/production-validation/publication-jobs.log"
   }
 ]

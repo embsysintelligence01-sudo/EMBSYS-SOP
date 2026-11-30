@@ -19,6 +19,7 @@ REQUIRED = {
     "purity-diagnostics",
     "linked-debug-close-replay",
     "controller-api",
+    "report-downloads",
     "desktop-integration",
     "purity-regression",
     "sealing-regression",
