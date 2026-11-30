@@ -18,8 +18,8 @@
     },
     "engines/PacketReleasing/automated_app/packet_cut/desktop/worker.py": {
       "before": "f7ef21178c44edab2741c82fda2c91897f8c76d6aa6f5cfe7f08132ceca2a42b",
-      "after": "bbda287081607ea31e7b8e98f0d794ed2f92b512785d806b3b25e4846dd0c4e1",
-      "reason": "Actual acquisition-release signal before finalization, optional preview conversion, bounded diagnostic snapshot."
+      "after": "27e1d71da7a5a6230dee476c57cd9375d6ae9c4d05755024e0d04ed953c055da",
+      "reason": "Acquisition-release signal, optional preview, bounded diagnostics and frame/processing readiness timestamps; original pipeline checks unchanged."
     },
     "engines/PacketReleasing/automated_app/tests/test_release_performance.py": {
       "before": "1dc8b52212dcc5c67f00ccdd812fab3f774f56883e6e89f83562ccb091bdd3c7",
@@ -48,13 +48,13 @@
     },
     "engines/purity/tracker.py": {
       "before": "277174d0ad7bc9dc008c41ec0abe097ff5b2c287ea9b2104b1164592167a5d25",
-      "after": "909f7ec5c2db9d6f44f3ba371d61c1288ac426e051623a7a97e31e5bebd2e81a",
-      "reason": "Optional preview rendering, development autoconnect flag; default worker processing unchanged."
+      "after": "141621d20dbc7fb6a5dde25a9b4ac3a44e75dd0966dc09ff3a55e62f04bc1ac6",
+      "reason": "Optional preview/autoconnect, reusable prepared model resources and initialization notifications/freshness metadata; tracking, gallery training and thresholds unchanged."
     },
     "engines/sealing/workflow.py": {
       "before": "18f1099db4971ff81f89c718a2721375c55e9ad4fff6f731c7d22ac33730465c",
-      "after": "9ae67d71fb6c812709165ab8977004a6394c51078e8f8a171ae6592a4051057b",
-      "reason": "Attempt-scoped output root, capture-release barrier, optional preview and production-only report publication flag; detection and evidence rules unchanged."
+      "after": "b9a3a01c2ddef5b7da48168769ad7d760371f4de0a0e2da6e1f63add0ada8f6d",
+      "reason": "Attempt-scoped output root, capture-release barrier, optional preview/central reporting and processed-frame readiness timestamp; detection and evidence rules unchanged."
     },
     "engines/sealing/evidence.py": {
       "before": "22cf3be9a34b8b12e91416a5ab3e353d6fc8f30bfc0ec505a53f587c9b0066f9",

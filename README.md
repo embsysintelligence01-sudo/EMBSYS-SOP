@@ -1,5 +1,9 @@
 # EMBSYS SOP
 
+The [operational readiness flow](docs/OPERATIONAL_READINESS.md) follows the physical
+SOP: place jewels before START, hold them still during initialization, and proceed
+when the LCD and solid green LED indicate operational readiness.
+
 Phase 2 preserves the existing engine PDF designs and publishes one final report
 per logical session. See [report storage and operation](docs/PHASE2_REPORT_STORAGE.md)
 and [Phase 2 validation](docs/PHASE2_VALIDATION.md).

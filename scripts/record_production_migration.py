@@ -14,9 +14,9 @@ allowed = {
     'engines/PacketReleasing/automated_app/tests/test_release_performance.py':'Verify headless preview suppression retains hand/scissor detection and cutting photos.',
 
     "engines/PacketReleasing/automated_app/packet_cut/desktop/ocr.py": "Optional explicit offline OCR model directories; recognition, preprocessing and confidence rules unchanged.",
-    "engines/purity/tracker.py": "Optional preview rendering, development autoconnect flag; default worker processing unchanged.",
-    "engines/sealing/workflow.py": "Attempt-scoped output root, capture-release barrier, optional preview and production-only report publication flag; detection and evidence rules unchanged.",
-    "engines/PacketReleasing/automated_app/packet_cut/desktop/worker.py": "Actual acquisition-release signal before finalization, optional preview conversion, bounded diagnostic snapshot.",
+    "engines/purity/tracker.py": "Optional preview/autoconnect, reusable prepared model resources and initialization notifications/freshness metadata; tracking, gallery training and thresholds unchanged.",
+    "engines/sealing/workflow.py": "Attempt-scoped output root, capture-release barrier, optional preview/central reporting and processed-frame readiness timestamp; detection and evidence rules unchanged.",
+    "engines/PacketReleasing/automated_app/packet_cut/desktop/worker.py": "Acquisition-release signal, optional preview, bounded diagnostics and frame/processing readiness timestamps; original pipeline checks unchanged.",
     "engines/Jeweltracker/tests/test_classification_crop.py": "Test current cropped detector coordinate restoration instead of outdated whole-frame input assumption.",
     "engines/Jeweltracker/tests/test_departure_trigger_removed.py": "Keep rubbing verification gated while independently testing the existing jewel-placement baseline.",
     "engines/Jeweltracker/tests/test_overlap_trigger.py": "Assert existing independent placement baseline without accepting false contact/rubbing evidence.",

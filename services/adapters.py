@@ -38,6 +38,33 @@ class PledgeAdapter:
         self.identity_key = None
         self.identity_version = 0
         self.diagnostics = None
+        self.prepared = {}
+        self.readiness = None
+
+    def prepare(self, engine):
+        """Warm only reusable model resources, never a camera or a session."""
+        if engine != "purity" or self.prepared:
+            return
+        import numpy as np
+
+        gold = self.tracker.SharedGoldModel(self.tracker.MODEL_PATH)
+        self.prepared["gold"] = gold
+        gold.predict(np.zeros((320, 320, 3), np.uint8), device="cpu", verbose=False)
+        errors = []
+        try:
+            stone = self.tracker.StoneOnnxModel(self.tracker.STONE_MODEL_PATH)
+            self.prepared["stone"] = stone
+            stone.predict(np.zeros((640, 640, 3), np.uint8))
+        except Exception as exc:
+            errors.append(str(exc))
+        try:
+            extractor = self.tracker.JewelIdModel()
+            extractor.features([np.zeros((224, 224, 3), np.uint8)])
+            self.prepared["identity_extractor"] = extractor
+        except Exception as exc:
+            errors.append(str(exc))
+        if errors:
+            raise RuntimeError("; ".join(errors))
 
     def source_settings(self):
         from engines.sealing.settings import tracker_camera, tracker_source, tracker_roi
@@ -54,6 +81,12 @@ class PledgeAdapter:
             if self.context is None or not camera_released(self.purity):
                 raise RuntimeError("Previous live worker has not released acquisition")
         self.current = message
+        from services.readiness import ReadinessGate
+
+        self.readiness = ReadinessGate(message.get("initialization_timeout", 45.0))
+        self.readiness.started = message.get(
+            "initialization_started", self.readiness.started
+        )
         activity = message["activity"]
         aid = message["attempt_id"]
         directory = Path(message["directory"])
@@ -77,7 +110,10 @@ class PledgeAdapter:
                 rub_models=self.rub_models,
                 acid_models=self.acid_models,
                 visualization=self.debug,
+                prepared_models=self.prepared,
             )
+            worker.identity_extractor = self.prepared.pop("identity_extractor", None)
+            worker.initialization.connect(lambda value: self.check_readiness())
             worker.set_recording_settings(
                 dict(
                     margin_percent=zones.get("stone_grip_margin_percent", 20),
@@ -131,6 +167,35 @@ class PledgeAdapter:
         if "Model load failed" in text:
             self.failed(aid, text)
 
+    def check_readiness(self):
+        if (
+            not self.current
+            or self.worker is None
+            or self.current["attempt_id"] in self.released
+            or self.readiness is None
+        ):
+            return
+        from services.readiness import pledge_facts
+
+        facts = pledge_facts(
+            self.worker,
+            self.current["activity"]["engine"],
+            self.current.get("readiness_frame_max_age", 2.5),
+        )
+        value = self.readiness.update(*facts)
+        if value is not None:
+            engine = self.current["activity"]["engine"]
+            tracker = (
+                self.worker
+                if engine == "purity"
+                else getattr(self.worker, "tracker", None)
+            )
+            value["jewel_ids"] = [tr.id for tr in getattr(tracker, "tracks", [])]
+            value["identity_reused"] = bool(
+                engine == "packet" and self.current["activity"].get("linked")
+            )
+            self.emit("readiness", self.current["attempt_id"], **value)
+
     def failed(self, aid, text):
         if aid not in self.errors:
             self.errors[aid] = str(text)
@@ -147,6 +212,7 @@ class PledgeAdapter:
     def tick(self):
         if not self.current:
             return
+        self.check_readiness()
         message = self.current
         aid = message["attempt_id"]
         worker = self.worker
@@ -297,6 +363,9 @@ class PledgeAdapter:
             self.rub_models.close()
         if self.acid_models:
             self.acid_models.close()
+        if self.prepared.get("gold") is not None:
+            self.prepared["gold"].close()
+        self.prepared.clear()
         return True
 
     def debug_frame(self):
@@ -335,8 +404,38 @@ class ReleaseAdapter:
         self.system = {}
         self.compliance = {}
         self.manager = None
+        self.readiness = None
+
+    def prepare(self, engine):
+        from workflow_monitor.config import WorkflowMonitorConfig
+        from workflow_monitor.models import UnifiedModelManager
+
+        if self.manager is not None:
+            return
+        self.manager = UnifiedModelManager(WorkflowMonitorConfig.load())
+        self.manager.load_all_models(
+            keys=tuple(k for k in self.manager.ALL_KEYS if k != "sam")
+        )
+        # The original predictor defaults are retained; this synthetic frame is
+        # never sent to a session pipeline, tracker, OCR or evidence recorder.
+        model = self.manager.get("packet")
+        if model is not None:
+            import numpy as np
+
+            model.predict(
+                np.zeros((640, 640, 3), np.uint8),
+                device="cpu",
+                verbose=False,
+                save=False,
+            )
 
     def start(self, message):
+        from services.readiness import ReadinessGate
+
+        self.readiness = ReadinessGate(message.get("initialization_timeout", 45.0))
+        self.readiness.started = message.get(
+            "initialization_started", self.readiness.started
+        )
         self.result = None
         self.paths = {}
         self.released = False
@@ -453,6 +552,29 @@ class ReleaseAdapter:
             self.worker.stop()
 
     def tick(self):
+        if self.worker and self.current and not self.done:
+            now = time.monotonic()
+            age = self.current.get("readiness_frame_max_age", 2.5)
+            fresh = 0 <= now - getattr(self.worker, "operational_frame_at", 0) <= age
+            processed = (
+                self.worker.last_snapshot is not None
+                and 0
+                <= now - getattr(self.worker, "operational_processed_at", 0)
+                <= age
+            )
+            loaded = set(self.manager.loaded)
+            required = set(self.manager.ALL_KEYS) - {"sam"}
+            missing = sorted(required - loaded)
+            reasons = (
+                (["fresh_camera_frames_missing"] if not fresh else [])
+                + (["fresh_processing_pending"] if not processed else [])
+                + ["model_unavailable:" + key for key in missing]
+            )
+            value = self.readiness.update(
+                fresh and processed and not missing, fresh and processed, reasons
+            )
+            if value is not None:
+                self.emit("readiness", self.current["attempt_id"], **value)
         if self.worker and self.worker.last_frame is not None and not self.running:
             self.running = True
             self.emit("running", self.current["attempt_id"])

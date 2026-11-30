@@ -9,7 +9,7 @@ async function api(path,options={}) {
 function text(selector,value){document.querySelector(selector).textContent=value;}
 function description(a){return a?`${a.loan_id} · ${names[a.engine]}`:'None';}
 async function refresh(){try{
- const data=await api('/api/state');text('#connection',data.state.replaceAll('_',' '));text('#current',description(data.current));text('#next',description(data.next));
+ const data=await api('/api/state');text('#connection',data.state==='READY'?'Awaiting START':data.state.replaceAll('_',' '));text('#current',description(data.current));text('#next',description(data.next));
  const body=document.querySelector('#queue');body.replaceChildren();const rows=data.queue.filter(a=>a.status!=='CANCELLED');
  document.querySelector('#empty').hidden=rows.length>0;
  for(const [index,a] of rows.entries()){

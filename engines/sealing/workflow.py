@@ -47,6 +47,7 @@ class PacketWorker(QtCore.QThread):
         self.handoff = handoff
         self.output_root = Path(output_root) if output_root is not None else None
         self.central_reports = central_reports
+        self.last_processed_at = 0.
         self.visualization = visualization
         self.handoff_initialized = False
         self.commands = Queue()
@@ -268,6 +269,7 @@ class PacketWorker(QtCore.QThread):
                                      + ", ".join(f"J{tr.id}" for tr in self.tracker.tracks)
                                      + (". Existing identities retained; begin packing." if self.handoff else
                                         ". Preparing SLIC/ResNet identities; keep the jewels visible."))
+                self.last_processed_at = t
                 packet_ok, packet_changed = packet_region.update(bag.mask if bag is not None else None, t, clear)
                 if packet_changed and self.flow:
                     self.flow.pause_packet()

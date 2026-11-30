@@ -18,10 +18,16 @@
     "model-budget",
     "model-cache-replay",
     "offline-sealing-ocr",
+    "operational-readiness",
     "publication-jobs",
     "purity-diagnostics",
     "purity-only-replay",
     "purity-regression",
+    "readiness-cancel",
+    "readiness-degraded",
+    "readiness-early-start",
+    "readiness-linked",
+    "readiness-release",
     "release-imports",
     "release-regression",
     "releasing-replay",
@@ -31,8 +37,8 @@
     "standalone-sealing-replay",
     "virtual-panel"
   ],
-  "result_sha256": "f07b60bab9fb7ad291f402711c7702ed075426ecfaa4871cbe5ac92d102114a4",
-  "source_migration_sha256": "7abd6026aac4cd46209623c336df16eeebb9057a90913b7a9898075d0073f058",
+  "result_sha256": "03ca2ddbc3f3bfc6219b9a5ff290f89b1a2038f14e7c64e01e3514184eeb6971",
+  "source_migration_sha256": "66d033a772666c7f0329a7b4315a0eeb19eea9d4420fd1478a6b454117c00489",
   "physical_hardware_validation": "PENDING - not inferred from replay",
   "backup_branch": "backup/pre-production-20261128"
 }

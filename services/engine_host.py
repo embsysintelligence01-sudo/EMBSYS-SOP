@@ -43,6 +43,8 @@ def main():
             self.current = None
             self.stream = None
             self.last_health = 0
+            self.preparation = None
+            self.pending_start = None
             self.adapter = (
                 PledgeAdapter if args.family == "pledge" else ReleaseAdapter
             )(self.emit, args.mode == "debug")
@@ -85,6 +87,28 @@ def main():
                     self.exit_requested = True
                     self.adapter.stop()
 
+        def cancel_pending_start(self):
+            if self.pending_start is None:
+                return
+            pending = self.pending_start
+            self.pending_start = None
+            result = dict(
+                event="finished",
+                attempt_id=pending["attempt_id"],
+                evidence_status="INCOMPLETE",
+                reports={},
+                error=None,
+            )
+            publish(Path(pending["directory"]) / "engine_result.json", result)
+            self.emit("released", pending["attempt_id"])
+            self.emit(
+                "finished",
+                pending["attempt_id"],
+                evidence_status="INCOMPLETE",
+                reports={},
+                error=None,
+            )
+
         def tick(self):
             try:
                 try:
@@ -93,18 +117,54 @@ def main():
                     message = None
                 if message:
                     if message["command"] == "START":
-                        self.current = message
-                        camera.acquire()
-                        self.adapter.start(message)
-                        if args.mode == "debug":
-                            if self.stream:
-                                self.stream.close()
-                            self.stream = DebugStream(message, args.family)
+                        self.pending_start = message
+                        message = None
+                    elif message["command"] == "PREPARE":
+                        if self.preparation is None and self.current is None:
+                            # Explicit binding: later commands cannot change its engine.
+                            engine = message["engine"]
+
+                            def prepare_bound(engine=engine):
+                                try:
+                                    self.emit("preparation", None, status="LOADING")
+                                    self.adapter.prepare(engine)
+                                    self.emit("preparation", None, status="WARM")
+                                except Exception as exc:
+                                    self.emit(
+                                        "preparation",
+                                        None,
+                                        status="FAILED",
+                                        error=str(exc),
+                                    )
+
+                            self.preparation = threading.Thread(
+                                target=prepare_bound, name="queued-model-preparation"
+                            )
+                            self.preparation.start()
                     elif message["command"] == "STOP":
+                        self.cancel_pending_start()
                         self.adapter.stop()
                     elif message["command"] == "EXIT":
                         self.exit_requested = True
+                        self.cancel_pending_start()
+                if (
+                    self.pending_start
+                    and (self.preparation is None or not self.preparation.is_alive())
+                    and not self.exit_requested
+                    and messages.empty()
+                ):
+                    message = self.pending_start
+                    self.pending_start = None
+                    self.current = message
+                    camera.acquire()
+                    self.adapter.start(message)
+                    if args.mode == "debug":
+                        if self.stream:
+                            self.stream.close()
+                        self.stream = DebugStream(message, args.family)
                 self.adapter.tick()
+                if self.exit_requested:
+                    self.cancel_pending_start()
                 if self.stream:
                     self.stream.update(self.adapter)
                 if self.current and time.monotonic() - self.last_health >= 1:
@@ -130,7 +190,11 @@ def main():
                             getattr(grabber, "connected", camera.fd is not None)
                         ),
                     )
-                if self.exit_requested and self.adapter.close():
+                if (
+                    self.exit_requested
+                    and (self.preparation is None or not self.preparation.is_alive())
+                    and self.adapter.close()
+                ):
                     if self.stream:
                         self.stream.close()
                     camera.release()

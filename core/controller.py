@@ -12,6 +12,13 @@ from core.states import SOPState
 from services.evidence import attempt_directory, publish
 
 
+def occupies_host_slot(host):
+    process = getattr(host, "process", None)
+    return not getattr(host, "closed", False) or (
+        process is not None and process.poll() is None
+    )
+
+
 class Controller:
     def __init__(self, store, settings, host_factory=None):
         self.store, self.settings = store, settings
@@ -37,6 +44,8 @@ class Controller:
         self.host_factory = host_factory
         self.thread = None
         self.last_recovery = 0
+        self.preparation = {}
+        self.preload_attempted = set()
         from services.jobs import DurablePublisher
 
         self.publisher = DurablePublisher(self.store, self.settings.runtime)
@@ -57,6 +66,7 @@ class Controller:
             except queue.Empty:
                 with self.lock:
                     self._expire_idle()
+                    self._prepare_next()
                     if time.monotonic() - self.last_recovery > 5:
                         self.last_recovery = time.monotonic()
                         from services.recovery import recover_publications
@@ -78,6 +88,32 @@ class Controller:
                     + ", ".join(sorted(unavailable))
                 )
             return self.store.enqueue(loan_id, engines)
+
+    def _prepare_next(self):
+        if not self.settings.preload_next or self.active or self.stopping:
+            return
+        activity = self.store.next_activity()
+        if (
+            not activity
+            or activity["session_id"] in self.hosts
+            or activity["session_id"] in self.preload_attempted
+        ):
+            return
+        if any(occupies_host_slot(h) for h in self.all_hosts):
+            return  # Never compete with a draining host or a retained identity owner.
+        if not getattr(self.host_factory, "supports_prepare", False):
+            return
+        host = self.host_factory(self, activity)
+        host.family = "releasing" if activity["engine"] == "releasing" else "pledge"
+        self.hosts[host.session_id] = host
+        self.all_hosts.add(host)
+        self.preload_attempted.add(host.session_id)
+        try:
+            host.send(dict(command="PREPARE", engine=activity["engine"]))
+        except Exception:
+            host.close()
+            self.hosts.pop(host.session_id, None)
+            # Preload is optional. START retains its normal recovery/failure path.
 
     def remove(self, activity_id):
         with self.lock:
@@ -150,7 +186,7 @@ class Controller:
                 )
                 if not host_ready:
                     occupied = sum(
-                        not getattr(host, "closed", False) for host in self.all_hosts
+                        occupies_host_slot(host) for host in self.all_hosts
                     ) - len(self.idle_hosts)
                     ready = ready and occupied < self.settings.max_hosts
             if (
@@ -162,8 +198,51 @@ class Controller:
             ):
                 state = "FINALIZING"
             state = SOPState(state).value
+            from services.readiness import QUEUED, INITIALIZING
+
+            operational = (active or {}).get("readiness", {})
+            operational_ready = bool(
+                active
+                and active["status"] == "RUNNING"
+                and operational.get("status") == "READY"
+                and operational.get("ready")
+                and not camera_fault
+            )
+            initializing = bool(
+                active
+                and active["status"] in ("STARTING", "RUNNING")
+                and not operational_ready
+                and not operational.get("degraded")
+            )
+            if active and active["status"] in ("STARTING", "RUNNING"):
+                instruction = (
+                    "CAMERA UNAVAILABLE — CHECK CONNECTION"
+                    if camera_fault or operational.get("status") == "UNAVAILABLE"
+                    else (
+                        "READY - PROCEED"
+                        if operational_ready
+                        else (
+                            "LIMITED MONITORING — PROCEED"
+                            if operational.get("degraded")
+                            else INITIALIZING[active["engine"]]
+                        )
+                    )
+                )
+            elif active:
+                instruction = "SAVING EVIDENCE — PLEASE WAIT"
+            elif next_row and ready:
+                instruction = QUEUED[next_row["engine"]]
+            else:
+                instruction = {
+                    "IDLE": "NO ACTIVITY QUEUED",
+                    "FINALIZING": "SAVING EVIDENCE — PLEASE WAIT",
+                    "INTERRUPTED": "RESET REQUIRED",
+                    "ERROR": "SYSTEM NEEDS ATTENTION",
+                }.get(state, "PLEASE WAIT")
             return dict(
                 state=state,
+                instruction=instruction,
+                operational_readiness=operational,
                 current=active,
                 next=next_row,
                 queue=queue_rows,
@@ -186,13 +265,14 @@ class Controller:
                     ),
                 ),
                 leds=dict(
-                    ready=ready,
+                    ready=operational_ready,
                     running=bool(active and active["status"] == "RUNNING"),
                     fault=bool(
                         self.fault or interrupted or camera_fault or publication_fault
                     ),
                     blink=bool(
-                        state in ("STARTING", "STOPPING", "FINALIZING")
+                        initializing
+                        or state in ("STARTING", "STOPPING", "FINALIZING")
                         or busy_background
                     ),
                 ),
@@ -254,13 +334,13 @@ class Controller:
         if host is None:
             while (
                 self.idle_hosts
-                and sum(not getattr(h, "closed", False) for h in self.all_hosts)
+                and sum(occupies_host_slot(h) for h in self.all_hosts)
                 >= self.settings.max_hosts
             ):
                 idle, _ = self.idle_hosts.pop(0)
                 idle.close()
             if (
-                sum(not getattr(h, "closed", False) for h in self.all_hosts)
+                sum(occupies_host_slot(h) for h in self.all_hosts)
                 >= self.settings.max_hosts
             ):
                 raise Conflict(
@@ -296,7 +376,11 @@ class Controller:
                 db, "START", dict(attempt_id=attempt_id, activity_id=activity["id"])
             )
         self.active = dict(
-            activity, attempt_id=attempt_id, status="STARTING", directory=str(directory)
+            activity,
+            attempt_id=attempt_id,
+            status="STARTING",
+            directory=str(directory),
+            readiness=dict(status="INITIALIZING", ready=False, degraded=False),
         )
         publish(
             directory / "activity.json",
@@ -329,6 +413,9 @@ class Controller:
                     attempt_id=attempt_id,
                     directory=str(directory),
                     history=history,
+                    initialization_timeout=self.settings.initialization_timeout,
+                    readiness_frame_max_age=self.settings.readiness_frame_max_age,
+                    initialization_started=time.monotonic(),
                 )
             )
         except Exception as exc:
@@ -438,6 +525,10 @@ class Controller:
     def engine_event(self, host, event):
         kind = event.get("event")
         attempt_id = event.get("attempt_id")
+        if kind == "preparation":
+            if self.hosts.get(host.session_id) is host:
+                self.preparation[host.session_id] = dict(event)
+            return
         if kind == "host_exit":
             affected = self.store.rows(
                 "SELECT t.* FROM attempts t JOIN activities a ON a.id=t.activity_id WHERE a.session_id=? AND t.status IN ('STARTING','RUNNING','STOPPING','FINALIZING')",
@@ -461,6 +552,7 @@ class Controller:
             for activity in self.store.queue():
                 if (
                     owned
+                    and bool(getattr(host, "attempt_ids", set()))
                     and not getattr(host, "closed", False)
                     and activity["session_id"] == host.session_id
                     and activity["engine"] == "packet"
@@ -484,7 +576,30 @@ class Controller:
         ):
             return
         row = rows[0]
-        if kind == "health":
+        if kind == "readiness":
+            if (
+                self.active
+                and self.active["attempt_id"] == attempt_id
+                and row["status"] in ("STARTING", "RUNNING")
+            ):
+                value = {
+                    k: v for k, v in event.items() if k not in ("event", "attempt_id")
+                }
+                self.active["readiness"] = value
+                path = Path(row["manifest"])
+                manifest = json.loads(path.read_text())
+                manifest["operational_readiness"] = value
+                manifest.setdefault("operational_readiness_events", []).append(
+                    dict(value, at=now())
+                )
+                publish(path, manifest)
+                with self.store.transaction() as db:
+                    self.store.event(
+                        db,
+                        "OPERATIONAL_READINESS",
+                        dict(attempt_id=attempt_id, **value),
+                    )
+        elif kind == "health":
             self.health[host.session_id] = {
                 k: v for k, v in event.items() if k not in ("event", "attempt_id")
             }

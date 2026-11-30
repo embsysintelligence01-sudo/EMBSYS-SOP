@@ -20,6 +20,48 @@ def main():
     logs.mkdir(exist_ok=True)
     checks = [
         (
+            "operational-readiness",
+            "controller",
+            ROOT,
+            ["-m", "unittest", "discover", "-s", "tests", "-p", "test_readiness.py"],
+            [ROOT],
+        ),
+        (
+            "readiness-linked",
+            "controller",
+            ROOT,
+            ["deployment/readiness_acceptance.py", "--engine", "linked"],
+            [ROOT],
+        ),
+        (
+            "readiness-release",
+            "controller",
+            ROOT,
+            ["deployment/readiness_acceptance.py", "--engine", "releasing"],
+            [ROOT],
+        ),
+        (
+            "readiness-degraded",
+            "controller",
+            ROOT,
+            ["deployment/readiness_acceptance.py", "--engine", "linked", "--degraded"],
+            [ROOT],
+        ),
+        (
+            "readiness-early-start",
+            "controller",
+            ROOT,
+            ["deployment/readiness_acceptance.py", "--early-start"],
+            [ROOT],
+        ),
+        (
+            "readiness-cancel",
+            "controller",
+            ROOT,
+            ["deployment/readiness_acceptance.py", "--cancel-warmup"],
+            [ROOT],
+        ),
+        (
             "purity-only-replay",
             "controller",
             ROOT,
@@ -295,7 +337,7 @@ def main():
         "|---|---|---:|---|",
     ]
     lines += [
-        f"| {r['check']} | {r['status']} | {r['seconds']} | {r['summary']} · {r['log']} |"
+        f"| {r['check']} | {r['status']} | {r['seconds'] if r['seconds'] is not None else '—'} | {r['summary']} · {r['log']} |"
         for r in rows
     ]
     (ROOT / "docs/PRODUCTION_TEST_RESULTS.md").write_text("\n".join(lines) + "\n")

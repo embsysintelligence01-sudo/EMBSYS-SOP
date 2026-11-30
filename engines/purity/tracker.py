@@ -422,10 +422,14 @@ class Worker(QtCore.QThread):
     event = QtCore.pyqtSignal(str, str)  # message, level: "info" | "alert"
     status = QtCore.pyqtSignal(str)
     workflow = QtCore.pyqtSignal(object)
+    initialization = QtCore.pyqtSignal(object)
 
-    def __init__(self, source, roi_pts, stone_pts=None, camera=None, continuous=False, test_pts=None, rub_models=None, acid_models=None, visualization=True):
+    def __init__(self, source, roi_pts, stone_pts=None, camera=None, continuous=False, test_pts=None, rub_models=None, acid_models=None, visualization=True, prepared_models=None):
         super().__init__()
         self.source = source
+        self.prepared_models = prepared_models if prepared_models is not None else {}
+        self.last_processed_at = 0.
+        self.initialization_key = None
         self.visualization = visualization
         self.continuous_enabled = continuous
         self.recording_settings = None
@@ -615,7 +619,7 @@ class Worker(QtCore.QThread):
         elif self.continuous_enabled:
             self.event.emit("SLIC identity matching unavailable here; run ./run_tracker_slic.sh for version 6 tracking", "info")
         try:
-            model = self.model = SharedGoldModel(MODEL_PATH)
+            model = self.model = self.prepared_models.pop('gold', None) or SharedGoldModel(MODEL_PATH)
             self.event.emit("Jewellery: int_8_GOLD_JEWEL/gold_int8.xml | OpenVINO CPU, INT8, 320, 2 threads", "info")
         except Exception as e:
             self.event.emit(f"Model load failed: {e}", "alert")
@@ -624,7 +628,7 @@ class Worker(QtCore.QThread):
         # 17-10: no jewel type (bangle, chain...) any more - the ID (J1, J2...) is enough; SigLIP2 is not loaded
         stone_model = None
         try:
-            stone_model = StoneOnnxModel(STONE_MODEL_PATH)
+            stone_model = self.prepared_models.pop('stone', None) or StoneOnnxModel(STONE_MODEL_PATH)
             self.event.emit("Stone: INT8_openvino_model/best.xml | OpenVINO CPU, INT8, 640, 2 threads, continuous", "info")
         except Exception as e:
             self.event.emit(f"Stone INT8 OpenVINO model unavailable: {e}", "alert")
@@ -712,6 +716,11 @@ class Worker(QtCore.QThread):
                         overlay = self.draw(np.zeros_like(frame), dets, ts)
                         self.preview.publish(overlay, ts)
                     mode = self.mode
+                    self.last_processed_at = ts
+                    initialization_key = (mode, tuple(tr.id for tr in self.tracks), bool(getattr(self.id_model, 'ready', False)))
+                if initialization_key != self.initialization_key:
+                    self.initialization_key = initialization_key
+                    self.initialization.emit(dict(mode=mode, jewel_ids=initialization_key[1], gallery_ready=initialization_key[2], timestamp=ts))
 
                 now = time.time()
                 fps = 0.9 * fps + 0.1 / max(now - t_prev, 1e-3)

@@ -9,6 +9,12 @@ sys.path.insert(0, str(ROOT))
 from services.source_integrity import verify_sources
 
 REQUIRED = {
+    "operational-readiness",
+    "readiness-linked",
+    "readiness-release",
+    "readiness-degraded",
+    "readiness-early-start",
+    "readiness-cancel",
     "purity-only-replay",
     "purity-diagnostics",
     "linked-debug-close-replay",
