@@ -38,8 +38,8 @@
     "standalone-sealing-replay",
     "virtual-panel"
   ],
-  "result_sha256": "cd157d4510e0fa7b7ab1b4e872f2aeb0a064ffd6552fce981eda5eb363b99276",
-  "source_migration_sha256": "66d033a772666c7f0329a7b4315a0eeb19eea9d4420fd1478a6b454117c00489",
+  "result_sha256": "3596d01f4f2c4d07b38ca124c4d10d0a82e051e0f05b5a9eafbf0ba5352a32bb",
+  "source_migration_sha256": "7f354ea2fd2500496ca4257cf04f1a9677b2c7ab5705ba4de84a972d272e718d",
   "physical_hardware_validation": "PENDING - not inferred from replay",
   "backup_branch": "backup/pre-production-20261128"
 }

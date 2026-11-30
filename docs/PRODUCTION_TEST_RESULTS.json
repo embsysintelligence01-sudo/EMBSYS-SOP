@@ -126,13 +126,6 @@
     "log": "outputs/production-validation/release-regression.log"
   },
   {
-    "check": "headless-handoff",
-    "status": "PASSED",
-    "seconds": 3.32,
-    "summary": "Ran 4 tests in 0.070s; OK",
-    "log": "outputs/production-validation/headless-handoff.log"
-  },
-  {
     "check": "virtual-panel",
     "status": "PASSED",
     "seconds": 0.67,
@@ -145,13 +138,6 @@
     "seconds": 62.83,
     "summary": "",
     "log": "outputs/production-validation/readiness-early-start.log"
-  },
-  {
-    "check": "purity-regression",
-    "status": "PASSED",
-    "seconds": 183.68,
-    "summary": "Ran 519 tests in 180.038s; OK",
-    "log": "outputs/production-validation/purity-regression.log"
   },
   {
     "check": "readiness-linked",
@@ -203,17 +189,31 @@
     "log": "outputs/production-validation/controller-api.log"
   },
   {
+    "check": "purity-regression",
+    "status": "PASSED",
+    "seconds": 168.19,
+    "summary": "Ran 524 tests in 165.750s; OK",
+    "log": "outputs/production-validation/purity-regression.log"
+  },
+  {
     "check": "source-model-integrity",
     "status": "PASSED",
-    "seconds": 15.11,
+    "seconds": 7.08,
     "summary": "",
     "log": "outputs/production-validation/source-model-integrity.log"
   },
   {
+    "check": "headless-handoff",
+    "status": "PASSED",
+    "seconds": 2.17,
+    "summary": "Ran 4 tests in 0.066s; OK",
+    "log": "outputs/production-validation/headless-handoff.log"
+  },
+  {
     "check": "publication-jobs",
     "status": "PASSED",
-    "seconds": 6.54,
-    "summary": "Ran 16 tests in 6.151s; OK",
+    "seconds": 7.09,
+    "summary": "Ran 16 tests in 6.855s; OK",
     "log": "outputs/production-validation/publication-jobs.log"
   }
 ]

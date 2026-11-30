@@ -22,10 +22,8 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 | desktop-integration | PASSED | 19.37 | Ran 59 tests in 15.997s; OK (skipped=2) · outputs/production-validation/desktop-integration.log |
 | sealing-regression | PASSED | 13.02 | Ran 356 tests in 10.243s; OK · outputs/production-validation/sealing-regression.log |
 | release-regression | PASSED | 29.27 | Ran 94 tests in 22.318s; OK (skipped=1) · outputs/production-validation/release-regression.log |
-| headless-handoff | PASSED | 3.32 | Ran 4 tests in 0.070s; OK · outputs/production-validation/headless-handoff.log |
 | virtual-panel | PASSED | 0.67 | Ran 3 tests in 0.504s; OK · outputs/production-validation/virtual-panel.log |
 | readiness-early-start | PASSED | 62.83 |  · outputs/production-validation/readiness-early-start.log |
-| purity-regression | PASSED | 183.68 | Ran 519 tests in 180.038s; OK · outputs/production-validation/purity-regression.log |
 | readiness-linked | PASSED | — | Actual preplaced jewel initialization and linked reuse; no pre-START attempt/evidence/camera ownership (acceptance invoked separately; total duration not captured) · outputs/readiness-linked.log |
 | readiness-release | PASSED | — | Actual release model/ROI/frame/processing readiness without verification gating (acceptance invoked separately; total duration not captured) · outputs/readiness-release.log |
 | readiness-degraded | PASSED | — | Configurable degraded fallback, no false green, retained uncertainty (acceptance invoked separately; total duration not captured) · outputs/readiness-degraded.log |
@@ -33,5 +31,7 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 | operational-readiness | PASSED | 0.62 | Ran 8 tests in 0.524s; OK · outputs/production-validation/operational-readiness.log |
 | report-downloads | PASSED | 3.22 | Ran 8 tests in 2.750s; OK · outputs/production-validation/report-downloads.log |
 | controller-api | PASSED | 4.93 | Ran 23 tests in 4.491s; OK · outputs/production-validation/controller-api.log |
-| source-model-integrity | PASSED | 15.11 |  · outputs/production-validation/source-model-integrity.log |
-| publication-jobs | PASSED | 6.54 | Ran 16 tests in 6.151s; OK · outputs/production-validation/publication-jobs.log |
+| purity-regression | PASSED | 168.19 | Ran 524 tests in 165.750s; OK · outputs/production-validation/purity-regression.log |
+| source-model-integrity | PASSED | 7.08 |  · outputs/production-validation/source-model-integrity.log |
+| headless-handoff | PASSED | 2.17 | Ran 4 tests in 0.066s; OK · outputs/production-validation/headless-handoff.log |
+| publication-jobs | PASSED | 7.09 | Ran 16 tests in 6.855s; OK · outputs/production-validation/publication-jobs.log |

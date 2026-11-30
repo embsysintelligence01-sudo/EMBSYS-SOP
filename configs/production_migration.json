@@ -60,6 +60,11 @@
       "before": "22cf3be9a34b8b12e91416a5ab3e353d6fc8f30bfc0ec505a53f587c9b0066f9",
       "after": "47b4980784b7318431840b04adc111b212926d702a36891730552a19734f30ce",
       "reason": "Production-only central publication references purity source without copying it; original report renderer and verification unchanged; independent export defaults retained."
+    },
+    "engines/purity/workflow.py": {
+      "before": "542de320fc0d7146b1a4e32ff2949884724bc4ff199497b1c59bd7cc3e8476c0",
+      "after": "b8699e2f4c3917e939ddc547c65b808a9f2b9b9c973463bc7d1733e7ff368f36",
+      "reason": "User-requested baseline timing correction: preserve pre-candidate comparison through late placement, retain bounded early post-rub frames during delayed inference, retain first-candidate cutoff, and report rejected baseline replacements. Detector/classifier thresholds, persistence rules and PDF layouts unchanged; fallback not added."
     }
   },
   "preserved_environment": "Windows experiment environment relocated intact to runtime/preserved-windows-environment; original path is a compatibility link",
