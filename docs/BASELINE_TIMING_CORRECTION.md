@@ -65,3 +65,7 @@ passed; source/model integrity passed. The earlier compatibility failure was
 resolved by retaining advisory treatment for initial pre-placement model hits
 while preserving the cutoff of candidates already offered for verification.
 Production acceptance checksums were refreshed after the successful checks.
+
+The 1 December follow-up replaces the running engine’s baseline skin-colour
+heuristic with landmark observations and adds bounded recorded-frame recovery
+and explicit incomplete capture retention. See [landmark baselines](LANDMARK_BASELINES.md).

@@ -14,7 +14,6 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 | linked-replay | PASSED | 29.96 |  · outputs/production-validation/linked-replay.log |
 | reset-replay | PASSED | 34.11 |  · outputs/production-validation/reset-replay.log |
 | crash-replay | PASSED | 28.35 |  · outputs/production-validation/crash-replay.log |
-| purity-only-replay | PASSED | 23.04 |  · outputs/production-validation/purity-only-replay.log |
 | releasing-replay | PASSED | 19.03 |  · outputs/production-validation/releasing-replay.log |
 | standalone-sealing-replay | PASSED | 30.4 |  · outputs/production-validation/standalone-sealing-replay.log |
 | linked-debug-close-replay | PASSED | 31.62 |  · outputs/production-validation/linked-debug-close-replay.log |
@@ -30,8 +29,9 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 | readiness-cancel | PASSED | — | STOP during preparation; no camera acquisition/media; incomplete attempt retained (acceptance invoked separately; total duration not captured) · outputs/readiness-cancel.log |
 | operational-readiness | PASSED | 0.62 | Ran 8 tests in 0.524s; OK · outputs/production-validation/operational-readiness.log |
 | report-downloads | PASSED | 3.22 | Ran 8 tests in 2.750s; OK · outputs/production-validation/report-downloads.log |
-| controller-api | PASSED | 4.93 | Ran 23 tests in 4.491s; OK · outputs/production-validation/controller-api.log |
-| purity-regression | PASSED | 168.19 | Ran 524 tests in 165.750s; OK · outputs/production-validation/purity-regression.log |
-| source-model-integrity | PASSED | 7.08 |  · outputs/production-validation/source-model-integrity.log |
-| headless-handoff | PASSED | 2.17 | Ran 4 tests in 0.066s; OK · outputs/production-validation/headless-handoff.log |
-| publication-jobs | PASSED | 7.09 | Ran 16 tests in 6.855s; OK · outputs/production-validation/publication-jobs.log |
+| purity-only-replay | PASSED | 21.48 |  · outputs/production-validation/purity-only-replay.log |
+| controller-api | PASSED | 5.08 | Ran 23 tests in 4.475s; OK · outputs/production-validation/controller-api.log |
+| purity-regression | PASSED | 158.58 | Ran 533 tests in 155.034s; OK · outputs/production-validation/purity-regression.log |
+| source-model-integrity | PASSED | 8.39 |  · outputs/production-validation/source-model-integrity.log |
+| headless-handoff | PASSED | 2.12 | Ran 4 tests in 0.064s; OK · outputs/production-validation/headless-handoff.log |
+| publication-jobs | PASSED | 6.39 | Ran 16 tests in 5.910s; OK · outputs/production-validation/publication-jobs.log |

@@ -42,13 +42,16 @@ def acid_roi_interference(image, support, baseline=None):
     return None
 
 
-def baseline_roi_interference(image, support):
+def baseline_roi_interference(image, support, hand_check=None, timestamp=None):
     """A stationary bright rubbed streak is valid baseline texture, not a tool."""
     if image is None or not np.any(support):return 'BASELINE_ACID_ROI_UNAVAILABLE'
     hsv=cv2.cvtColor(image,cv2.COLOR_BGR2HSV)
     skin=(hsv[:,:,0]<=14)&(hsv[:,:,1]>=45)&(hsv[:,:,2]>80)
     light=(hsv[:,:,1]<40)&(hsv[:,:,2]>150)
-    if float(skin[support].mean())>.2:return 'BASELINE_HAND_OVER_ACID_ROI'
+    if hand_check is not None:
+        reason = hand_check(support, timestamp)
+        if reason is not None:return reason
+    elif float(skin[support].mean())>.2:return 'BASELINE_HAND_OVER_ACID_ROI'
     if float(light[support].mean())>.8:return 'BASELINE_GLARE_OVER_ACID_ROI'
     return None
 
@@ -68,7 +71,7 @@ def visible_patch(image, support):
 
 class AcidApplicationVerifier:
     def __init__(self, baseline, old_mask, window=5., max_candidates=2, min_clear_frames=2,
-                 baseline_alternatives=(), baseline_timestamp=None):
+                 baseline_alternatives=(), baseline_timestamp=None, baseline_hand_check=None):
         self.baseline = baseline.copy()
         # Historical locations must not exclude evidence of a new application.
         self.window, self.max_candidates = window, max_candidates
@@ -79,6 +82,7 @@ class AcidApplicationVerifier:
         self.baseline_timestamp=baseline_timestamp
         self.baseline_alternatives=list(baseline_alternatives)[-12:]
         self.first_candidate_timestamp=None
+        self.baseline_hand_check = baseline_hand_check
 
     def _event(self, status, timestamp, candidate, **details):
         self.events.append(dict(status=status, timestamp=timestamp,
@@ -147,8 +151,8 @@ class AcidApplicationVerifier:
             patch = visible_patch(image,support)[0] if image is not None else None
             baseline=candidate.get('baseline',self.baseline)
             reason = acid_roi_interference(image, support, baseline=baseline)
-            baseline_reason=baseline_roi_interference(baseline,support)
             baseline_ts=candidate.get('baseline_timestamp',self.baseline_timestamp)
+            baseline_reason=baseline_roi_interference(baseline,support,self.baseline_hand_check,baseline_ts)
             if baseline_ts is not None and baseline_ts>=self.first_candidate_timestamp:
                 baseline_reason='BASELINE_CAPTURED_AFTER_FIRST_CANDIDATE'
             if baseline_reason is not None:
@@ -158,7 +162,7 @@ class AcidApplicationVerifier:
                     candidate['baseline_reason']=baseline_reason
                 cutoff=self.first_candidate_timestamp
                 choices=[item for item in self.baseline_alternatives
-                         if item['timestamp']<cutoff-.25 and baseline_roi_interference(item['image'],support) is None]
+                         if item['timestamp']<cutoff-.25 and baseline_roi_interference(item['image'],support,self.baseline_hand_check,item['timestamp']) is None]
                 if choices:
                     complete_context=[item for item in choices if item['timestamp']<=cutoff-2]
                     chosen=(max(complete_context,key=lambda item:item['timestamp']) if complete_context

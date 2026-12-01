@@ -74,9 +74,13 @@ def _publish_and_clean(root, stage, commit):
             sync_directory(destination.parent)
     _validate_files(root, commit)
     # Retain review frames before session scratch files are removed.
-    from acid_review_queue import preserve_review_sample
+    from acid_review_queue import preserve_review_sample, preserve_incomplete_capture
     for manifest in root.glob('test_*/manifest.json'):
         preserve_review_sample(manifest)
+        record = json.loads(manifest.read_text())
+        if (record.get('baseline_hand_check', {}).get('mode') == 'HAND_LANDMARKS'
+                and not record.get('prediction') and not record.get('temporal_training_capture')):
+            preserve_incomplete_capture(manifest)
     keep = {Path(name).parts[0] for name in commit['files']}
     keep.update({stage.name, '.recording.lock', '.evidence.lock', 'pending_review', 'packet_sealing'})
     for path in root.iterdir():

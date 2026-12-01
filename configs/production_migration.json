@@ -63,8 +63,18 @@
     },
     "engines/purity/workflow.py": {
       "before": "542de320fc0d7146b1a4e32ff2949884724bc4ff199497b1c59bd7cc3e8476c0",
-      "after": "b8699e2f4c3917e939ddc547c65b808a9f2b9b9c973463bc7d1733e7ff368f36",
-      "reason": "User-requested baseline timing correction: preserve pre-candidate comparison through late placement, retain bounded early post-rub frames during delayed inference, retain first-candidate cutoff, and report rejected baseline replacements. Detector/classifier thresholds, persistence rules and PDF layouts unchanged; fallback not added."
+      "after": "8f315869e665e0c7ed9318b91a053f87b9e105e597d41ead66dde2562786c6d0",
+      "reason": "User-authorized landmark-based baseline hand checks, bounded exact-frame assessment and pre-candidate recorded-frame recovery; preserve incomplete evidence separately from complete dataset samples. Classifier inputs, acid detector confidence, patch persistence and report layouts retained."
+    },
+    "engines/purity/acid_application.py": {
+      "before": "4104e6c97fa17d581698de2dfc9dd2f51ef151385cb00ac9ae29c874bd0dcca9",
+      "after": "55aaca4bd59c65bb0c38405d8308e9a7ca1ccaa8750a2ccf1df095463f2acec4",
+      "reason": "User-authorized landmark-based baseline hand checks, bounded exact-frame assessment and pre-candidate recorded-frame recovery; preserve incomplete evidence separately from complete dataset samples. Classifier inputs, acid detector confidence, patch persistence and report layouts retained."
+    },
+    "engines/purity/acid_review_queue.py": {
+      "before": "e5401d0c83d55fc2165c229a9a0fdc62a9edc0d6a61b97d6b0b5fae92d5c91d5",
+      "after": "c04902c9df38b30149cc8fed1bd3ca4fd60f9eab96b15fa9908bf81b96546d49",
+      "reason": "User-authorized landmark-based baseline hand checks, bounded exact-frame assessment and pre-candidate recorded-frame recovery; preserve incomplete evidence separately from complete dataset samples. Classifier inputs, acid detector confidence, patch persistence and report layouts retained."
     }
   },
   "preserved_environment": "Windows experiment environment relocated intact to runtime/preserved-windows-environment; original path is a compatibility link",
