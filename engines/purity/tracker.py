@@ -2043,8 +2043,9 @@ class Worker(QtCore.QThread):
         if roi_stone is not None and (self.continuous_enabled or getattr(pending, "new_rub_target", None) is not None):
             stone = roi_stone  # keep the confirmed region through hand/model interference
         if stone is not None:
-            cv2.rectangle(vis, stone[:2], stone[2:], STONE_COLOR, 2)
-            cv2.putText(vis, "STONE", (stone[0] + 5, stone[1] + 22), FONT, 0.7, STONE_COLOR, 2)
+            sx1, sy1, sx2, sy2 = (int(round(float(v))) for v in stone)
+            cv2.rectangle(vis, (sx1, sy1), (sx2, sy2), STONE_COLOR, 2)
+            cv2.putText(vis, "STONE", (sx1 + 5, sy1 + 22), FONT, 0.7, STONE_COLOR, 2)
         if (roi_mask is not None and roi_mask.shape == vis.shape[:2] and stone is not None
                 and roi_stone is not None and box_iou(stone, roi_stone) >= .95):
             draw_acid_roi(vis, roi_mask)

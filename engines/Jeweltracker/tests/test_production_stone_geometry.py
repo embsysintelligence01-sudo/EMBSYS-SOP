@@ -136,6 +136,33 @@ class GeometryTests(unittest.TestCase):
 
 
 class ProductionFlowTests(unittest.TestCase):
+    def test_actual_debug_overlay_accepts_subpixel_stone_geometry(self):
+        import jewel_tracker_5 as tracker
+
+        worker = tracker.Worker(0, None, continuous=True)
+        bounds = np.array([80.5, 60.25, 220.5, 200.75])
+        worker.continuous_monitor = SimpleNamespace(
+            geometry_manager=SimpleNamespace(geometry=dict(bbox=bounds))
+        )
+        image = np.zeros((300, 400, 3), np.uint8)
+        self.assertIs(image, worker.draw(image, [], 100))
+        self.assertTrue(np.any(image[60:203, 80:223]))
+        np.testing.assert_array_equal(bounds, [80.5, 60.25, 220.5, 200.75])
+
+    def test_placement_padding_never_mutates_persistent_geometry(self):
+        with monitor_case() as (monitor, events):
+            monitor.enable_geometry_manager()
+            monitor._box_cue = Mock(return_value=None)
+            for ts in (100, 100.3, 100.8, 100.9, 101.0):
+                value = snap(ts)
+                value["placement"] = None
+                value["stone_observation"] = observation(min(ts, 100.8))
+                monitor.step(value)
+            np.testing.assert_array_equal(
+                monitor.geometry_manager.geometry["bbox"], [80, 60, 220, 200]
+            )
+            np.testing.assert_array_equal(monitor.geometry_manager.anchor, [80, 60, 220, 200])
+
     def test_no_surface_clearance_is_needed_for_grip_availability(self):
         with monitor_case() as (monitor, events):
             monitor.enable_geometry_manager()

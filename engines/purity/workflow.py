@@ -589,7 +589,7 @@ class ContinuousMonitor(threading.Thread):
                 self.last_surface_request=ts
                 self.surface_job=(self.baseline_hands.request(frame,support,ts),frame,ts,support.copy(),manager.revision)
         if geometry is not None and self.placement_auto:
-            box=np.asarray(geometry['bbox'],float);pad=.2*max(box[2:]-box[:2]);box+=(-pad,-pad,pad,pad)
+            box=np.array(geometry['bbox'],dtype=float,copy=True);pad=.2*max(box[2:]-box[:2]);box+=(-pad,-pad,pad,pad)
             placement=rectangle(box)
             if self.placement is None or not np.array_equal(self.placement,placement):
                 self.placement=placement;self.emit('placement',roi=placement,geometry_revision=manager.revision)

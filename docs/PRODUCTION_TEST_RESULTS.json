@@ -161,32 +161,11 @@
     "log": "outputs/production-validation/operational-readiness.log"
   },
   {
-    "check": "purity-regression",
-    "status": "PASSED",
-    "seconds": 176.15,
-    "summary": "Ran 554 tests in 173.192s; OK",
-    "log": "outputs/production-validation/purity-regression.log"
-  },
-  {
-    "check": "source-model-integrity",
-    "status": "PASSED",
-    "seconds": 8.09,
-    "summary": "",
-    "log": "outputs/production-validation/source-model-integrity.log"
-  },
-  {
     "check": "headless-handoff",
     "status": "PASSED",
     "seconds": 2.27,
     "summary": "Ran 4 tests in 0.069s; OK",
     "log": "outputs/production-validation/headless-handoff.log"
-  },
-  {
-    "check": "linked-replay",
-    "status": "PASSED",
-    "seconds": 30.37,
-    "summary": "",
-    "log": "outputs/production-validation/linked-replay.log"
   },
   {
     "check": "reset-replay",
@@ -210,17 +189,38 @@
     "log": "outputs/production-validation/stone-initialization-controls.log"
   },
   {
-    "check": "purity-diagnostics",
-    "status": "PASSED",
-    "seconds": 2.27,
-    "summary": "Ran 3 tests in 0.211s; OK",
-    "log": "outputs/production-validation/purity-diagnostics.log"
-  },
-  {
     "check": "controller-api",
     "status": "PASSED",
     "seconds": 4.83,
     "summary": "Ran 23 tests in 4.216s; OK",
     "log": "outputs/production-validation/controller-api.log"
+  },
+  {
+    "check": "purity-diagnostics",
+    "status": "PASSED",
+    "seconds": 2.22,
+    "summary": "Ran 3 tests in 0.107s; OK",
+    "log": "outputs/production-validation/purity-diagnostics.log"
+  },
+  {
+    "check": "purity-regression",
+    "status": "PASSED",
+    "seconds": 160.4,
+    "summary": "Ran 556 tests in 157.843s; OK",
+    "log": "outputs/production-validation/purity-regression.log"
+  },
+  {
+    "check": "source-model-integrity",
+    "status": "PASSED",
+    "seconds": 8.09,
+    "summary": "",
+    "log": "outputs/production-validation/source-model-integrity.log"
+  },
+  {
+    "check": "linked-replay",
+    "status": "PASSED",
+    "seconds": 26.49,
+    "summary": "",
+    "log": "outputs/production-validation/linked-replay.log"
   }
 ]

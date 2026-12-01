@@ -48,8 +48,8 @@
     },
     "engines/purity/tracker.py": {
       "before": "277174d0ad7bc9dc008c41ec0abe097ff5b2c287ea9b2104b1164592167a5d25",
-      "after": "930fb6114b234f76ca0784197824f56b81a16d4c0828e2777abf3227a9583947",
-      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison."
+      "after": "e136907cea82368a0556af4df44eafb076f5e184a1221dffc862528cad63cc4a",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison. Follow-up: convert subpixel geometry to integers only when rendering OpenCV overlays; copy bounds before placement padding so visualization cannot mutate persistent geometry."
     },
     "engines/sealing/workflow.py": {
       "before": "18f1099db4971ff81f89c718a2721375c55e9ad4fff6f731c7d22ac33730465c",
@@ -63,8 +63,8 @@
     },
     "engines/purity/workflow.py": {
       "before": "542de320fc0d7146b1a4e32ff2949884724bc4ff199497b1c59bd7cc3e8476c0",
-      "after": "2f17086ced1446262b6bb3a23375c682cf97734d9e3882aa4d136dcfbe41e295",
-      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison."
+      "after": "662fa798d6e3847a03f7afd79c02c0fc0f317806e177dd1f7250154425a508c3",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison. Follow-up: convert subpixel geometry to integers only when rendering OpenCV overlays; copy bounds before placement padding so visualization cannot mutate persistent geometry."
     },
     "engines/purity/acid_application.py": {
       "before": "4104e6c97fa17d581698de2dfc9dd2f51ef151385cb00ac9ae29c874bd0dcca9",
