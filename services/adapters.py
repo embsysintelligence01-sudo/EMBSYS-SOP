@@ -116,7 +116,7 @@ class PledgeAdapter:
             worker.initialization.connect(lambda value: self.check_readiness())
             worker.set_recording_settings(
                 dict(
-                    margin_percent=zones.get("stone_grip_margin_percent", 20),
+                    margin_percent=zones.get("stone_grip_margin_percent", 25),
                     hand=zones.get("pinch_hand", "Any"),
                     pinch_px=zones.get("pinch_px", 460),
                     gold_fallback=zones.get("box_gold_fallback", False),
@@ -182,7 +182,14 @@ class PledgeAdapter:
             self.current["activity"]["engine"],
             self.current.get("readiness_frame_max_age", 2.5),
         )
-        value = self.readiness.update(*facts)
+        from services.readiness import surveillance_operational
+
+        degraded = self.current["activity"][
+            "engine"
+        ] == "purity" and surveillance_operational(
+            self.worker, self.current.get("readiness_frame_max_age", 2.5)
+        )
+        value = self.readiness.update(*facts, degraded_operational=degraded)
         if value is not None:
             engine = self.current["activity"]["engine"]
             tracker = (

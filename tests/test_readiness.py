@@ -233,3 +233,44 @@ class ReadinessTests(unittest.TestCase):
             c._prepare_next()
             self.assertEqual(c.hosts, {})
             self.assertFalse(c.state()["controls"]["start"])
+
+
+class SurveillanceReadinessTests(unittest.TestCase):
+    def test_actual_recording_can_enter_degraded_without_identity_timer(self):
+        from services.readiness import surveillance_operational
+
+        worker = Obj(
+            model=object(),
+            grabber=Obj(connected=True, frame=object(), ts=100),
+            last_processed_at=100,
+            continuous_monitor=Obj(
+                geometry_manager=object(),
+                last_ts=100,
+                journal=Obj(closed=False, last_persisted_at=100),
+            ),
+        )
+        self.assertTrue(surveillance_operational(worker, 2.5, 100))
+        gate = ReadinessGate(45, lambda: 0)
+        result = gate.update(
+            False, True, ["jewel_identity_pending"], degraded_operational=True
+        )
+        self.assertEqual("DEGRADED", result["status"])
+        self.assertFalse(result["ready"])
+        self.assertNotIn("initialization_timeout", result["reasons"])
+
+    def test_camera_connection_without_written_or_processed_frames_is_not_ready(self):
+        from services.readiness import surveillance_operational
+
+        worker = Obj(
+            model=object(),
+            grabber=Obj(connected=True, frame=object(), ts=100),
+            last_processed_at=100,
+            continuous_monitor=Obj(
+                geometry_manager=object(),
+                last_ts=100,
+                journal=Obj(closed=False, last_persisted_at=None),
+            ),
+        )
+        self.assertFalse(surveillance_operational(worker, 2.5, 100))
+        worker.continuous_monitor.journal.last_persisted_at = 90
+        self.assertFalse(surveillance_operational(worker, 2.5, 100))

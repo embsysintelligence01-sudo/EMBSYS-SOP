@@ -20,6 +20,17 @@ def main():
     logs.mkdir(exist_ok=True)
     checks = [
         (
+            "stone-initialization-controls",
+            "purity",
+            ROOT,
+            [
+                "deployment/validate_stone_initialization.py",
+                "--output",
+                "outputs/stone-controls-validation.json",
+            ],
+            [ROOT, JEWEL, PACKET],
+        ),
+        (
             "operational-readiness",
             "controller",
             ROOT,

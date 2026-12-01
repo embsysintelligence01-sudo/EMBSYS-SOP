@@ -42,27 +42,6 @@
     "log": "outputs/production-validation/release-imports.log"
   },
   {
-    "check": "purity-diagnostics",
-    "status": "PASSED",
-    "seconds": 2.23,
-    "summary": "Ran 3 tests in 0.108s; OK",
-    "log": "outputs/production-validation/purity-diagnostics.log"
-  },
-  {
-    "check": "linked-replay",
-    "status": "PASSED",
-    "seconds": 29.96,
-    "summary": "",
-    "log": "outputs/production-validation/linked-replay.log"
-  },
-  {
-    "check": "reset-replay",
-    "status": "PASSED",
-    "seconds": 34.11,
-    "summary": "",
-    "log": "outputs/production-validation/reset-replay.log"
-  },
-  {
     "check": "crash-replay",
     "status": "PASSED",
     "seconds": 28.35,
@@ -126,32 +105,11 @@
     "log": "outputs/production-validation/virtual-panel.log"
   },
   {
-    "check": "readiness-early-start",
-    "status": "PASSED",
-    "seconds": 62.83,
-    "summary": "",
-    "log": "outputs/production-validation/readiness-early-start.log"
-  },
-  {
-    "check": "readiness-linked",
-    "status": "PASSED",
-    "seconds": null,
-    "summary": "Actual preplaced jewel initialization and linked reuse; no pre-START attempt/evidence/camera ownership (acceptance invoked separately; total duration not captured)",
-    "log": "outputs/readiness-linked.log"
-  },
-  {
     "check": "readiness-release",
     "status": "PASSED",
     "seconds": null,
     "summary": "Actual release model/ROI/frame/processing readiness without verification gating (acceptance invoked separately; total duration not captured)",
     "log": "outputs/readiness-release.log"
-  },
-  {
-    "check": "readiness-degraded",
-    "status": "PASSED",
-    "seconds": null,
-    "summary": "Configurable degraded fallback, no false green, retained uncertainty (acceptance invoked separately; total duration not captured)",
-    "log": "outputs/readiness-degraded.log"
   },
   {
     "check": "readiness-cancel",
@@ -161,13 +119,6 @@
     "log": "outputs/readiness-cancel.log"
   },
   {
-    "check": "operational-readiness",
-    "status": "PASSED",
-    "seconds": 0.62,
-    "summary": "Ran 8 tests in 0.524s; OK",
-    "log": "outputs/production-validation/operational-readiness.log"
-  },
-  {
     "check": "report-downloads",
     "status": "PASSED",
     "seconds": 3.22,
@@ -175,45 +126,101 @@
     "log": "outputs/production-validation/report-downloads.log"
   },
   {
+    "check": "readiness-linked",
+    "status": "PASSED",
+    "seconds": 59.62,
+    "summary": "",
+    "log": "outputs/production-validation/readiness-linked.log"
+  },
+  {
+    "check": "readiness-degraded",
+    "status": "PASSED",
+    "seconds": 44.0,
+    "summary": "",
+    "log": "outputs/production-validation/readiness-degraded.log"
+  },
+  {
+    "check": "readiness-early-start",
+    "status": "PASSED",
+    "seconds": 55.85,
+    "summary": "",
+    "log": "outputs/production-validation/readiness-early-start.log"
+  },
+  {
     "check": "purity-only-replay",
     "status": "PASSED",
-    "seconds": 21.48,
+    "seconds": 21.98,
     "summary": "",
     "log": "outputs/production-validation/purity-only-replay.log"
   },
   {
-    "check": "controller-api",
+    "check": "operational-readiness",
     "status": "PASSED",
-    "seconds": 5.08,
-    "summary": "Ran 23 tests in 4.475s; OK",
-    "log": "outputs/production-validation/controller-api.log"
+    "seconds": 0.62,
+    "summary": "Ran 10 tests in 0.526s; OK",
+    "log": "outputs/production-validation/operational-readiness.log"
   },
   {
     "check": "purity-regression",
     "status": "PASSED",
-    "seconds": 158.58,
-    "summary": "Ran 533 tests in 155.034s; OK",
+    "seconds": 176.15,
+    "summary": "Ran 554 tests in 173.192s; OK",
     "log": "outputs/production-validation/purity-regression.log"
   },
   {
     "check": "source-model-integrity",
     "status": "PASSED",
-    "seconds": 8.39,
+    "seconds": 8.09,
     "summary": "",
     "log": "outputs/production-validation/source-model-integrity.log"
   },
   {
     "check": "headless-handoff",
     "status": "PASSED",
-    "seconds": 2.12,
-    "summary": "Ran 4 tests in 0.064s; OK",
+    "seconds": 2.27,
+    "summary": "Ran 4 tests in 0.069s; OK",
     "log": "outputs/production-validation/headless-handoff.log"
+  },
+  {
+    "check": "linked-replay",
+    "status": "PASSED",
+    "seconds": 30.37,
+    "summary": "",
+    "log": "outputs/production-validation/linked-replay.log"
+  },
+  {
+    "check": "reset-replay",
+    "status": "PASSED",
+    "seconds": 27.89,
+    "summary": "",
+    "log": "outputs/production-validation/reset-replay.log"
   },
   {
     "check": "publication-jobs",
     "status": "PASSED",
-    "seconds": 6.39,
-    "summary": "Ran 16 tests in 5.910s; OK",
+    "seconds": 5.78,
+    "summary": "Ran 16 tests in 5.547s; OK",
     "log": "outputs/production-validation/publication-jobs.log"
+  },
+  {
+    "check": "stone-initialization-controls",
+    "status": "PASSED",
+    "seconds": 5.78,
+    "summary": "",
+    "log": "outputs/production-validation/stone-initialization-controls.log"
+  },
+  {
+    "check": "purity-diagnostics",
+    "status": "PASSED",
+    "seconds": 2.27,
+    "summary": "Ran 3 tests in 0.211s; OK",
+    "log": "outputs/production-validation/purity-diagnostics.log"
+  },
+  {
+    "check": "controller-api",
+    "status": "PASSED",
+    "seconds": 4.83,
+    "summary": "Ran 23 tests in 4.216s; OK",
+    "log": "outputs/production-validation/controller-api.log"
   }
 ]

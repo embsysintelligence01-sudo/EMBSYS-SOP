@@ -36,10 +36,11 @@
     "sealing-regression",
     "source-model-integrity",
     "standalone-sealing-replay",
+    "stone-initialization-controls",
     "virtual-panel"
   ],
-  "result_sha256": "c07feaf0428befcd59216c0311cfde37bebb6a3c96035a6e157a09e5a5e9402f",
-  "source_migration_sha256": "62c84d84d0d275242c0a8d8fe052e003cfd99c8fec3f2ee57a7735226cdbb8d5",
+  "result_sha256": "09c1c5041505d629fb167f451f97edcd683e36765182f9655a73ada5e2703054",
+  "source_migration_sha256": "e19754429c38e2a9abacd1dd18af5806a3b0c1e317f4e9b84fe41c5b4191e256",
   "physical_hardware_validation": "PENDING - not inferred from replay",
   "backup_branch": "backup/pre-production-20261128"
 }

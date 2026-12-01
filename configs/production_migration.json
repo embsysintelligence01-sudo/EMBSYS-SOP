@@ -48,8 +48,8 @@
     },
     "engines/purity/tracker.py": {
       "before": "277174d0ad7bc9dc008c41ec0abe097ff5b2c287ea9b2104b1164592167a5d25",
-      "after": "141621d20dbc7fb6a5dde25a9b4ac3a44e75dd0966dc09ff3a55e62f04bc1ac6",
-      "reason": "Optional preview/autoconnect, reusable prepared model resources and initialization notifications/freshness metadata; tracking, gallery training and thresholds unchanged."
+      "after": "930fb6114b234f76ca0784197824f56b81a16d4c0828e2777abf3227a9583947",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison."
     },
     "engines/sealing/workflow.py": {
       "before": "18f1099db4971ff81f89c718a2721375c55e9ad4fff6f731c7d22ac33730465c",
@@ -63,8 +63,8 @@
     },
     "engines/purity/workflow.py": {
       "before": "542de320fc0d7146b1a4e32ff2949884724bc4ff199497b1c59bd7cc3e8476c0",
-      "after": "8f315869e665e0c7ed9318b91a053f87b9e105e597d41ead66dde2562786c6d0",
-      "reason": "User-authorized landmark-based baseline hand checks, bounded exact-frame assessment and pre-candidate recorded-frame recovery; preserve incomplete evidence separately from complete dataset samples. Classifier inputs, acid detector confidence, patch persistence and report layouts retained."
+      "after": "2f17086ced1446262b6bb3a23375c682cf97734d9e3882aa4d136dcfbe41e295",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison."
     },
     "engines/purity/acid_application.py": {
       "before": "4104e6c97fa17d581698de2dfc9dd2f51ef151385cb00ac9ae29c874bd0dcca9",
@@ -75,6 +75,21 @@
       "before": "e5401d0c83d55fc2165c229a9a0fdc62a9edc0d6a61b97d6b0b5fae92d5c91d5",
       "after": "c04902c9df38b30149cc8fed1bd3ca4fd60f9eab96b15fa9908bf81b96546d49",
       "reason": "User-authorized landmark-based baseline hand checks, bounded exact-frame assessment and pre-candidate recorded-frame recovery; preserve incomplete evidence separately from complete dataset samples. Classifier inputs, acid detector confidence, patch persistence and report layouts retained."
+    },
+    "engines/purity/rubbing.py": {
+      "before": "bcc9a441ac5f2c6aed0b7db5eb90fb8df34449f098ae3faaa14289bc1d5d7cfa",
+      "after": "040bf84be6dd36c140ebf85191407fa4b1e0cd2fda691fb15d809c013e841c82",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison."
+    },
+    "engines/purity/box_trigger.py": {
+      "before": "05efee8bfb7ddc61f6abfa5a394fb99b0860af0d6f9dba138f16bbd0e3a6c31d",
+      "after": "082dec5eb6e8b8192851544d59dd2dc5cb9714c1fb1e1cb9d03927ae62c605bd",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison."
+    },
+    "engines/purity/live_rubbing.py": {
+      "before": "e2b3294cc5e0b10fd05db8dc1a3154baaefeb7a36cd0597509c40cf6d7e3bc91",
+      "after": "eac234eb474f08b97e36ed130dcddb21953232928b4b97e201e1d82abc9e757f",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison."
     }
   },
   "preserved_environment": "Windows experiment environment relocated intact to runtime/preserved-windows-environment; original path is a compatibility link",

@@ -1,0 +1,16 @@
+{
+  "required_observations": 3,
+  "window_observations": 5,
+  "window_seconds": 5.0,
+  "max_source_age_seconds": 2.5,
+  "minimum_iou": 0.65,
+  "relative_center_tolerance": 0.08,
+  "minimum_area_ratio": 0.7,
+  "surface_hand_padding_ratio": 0.08,
+  "surface_hand_overlap": 0.08,
+  "hand_max_age_seconds": 0.65,
+  "surface_sample_seconds": 0.3,
+  "grip_gap_seconds": 2.5,
+  "minimum_confidence": 0.2,
+  "aruco_enabled": false
+}

@@ -54,6 +54,7 @@ class FrameJournal:
         self.entries, self.problems = [], []
         self.last_offered = -float('inf')
         self.last_received = None
+        self.last_persisted_at = None
         self.closed = False
         self.thread = threading.Thread(target=self._write, name='evidence-recorder', daemon=True)
         self.thread.start()
@@ -143,6 +144,7 @@ class FrameJournal:
                     entry = dict(timestamp=timestamp, file=f'frames/{name}', shape=list(frame.shape))
                     with self.lock:self.entries.append(entry)
                     index.write(json.dumps(entry)+'\n');index.flush()
+                    self.last_persisted_at = timestamp
                     if self._maintenance(timestamp):
                         index.close()
                         index=(self.directory/'frames.jsonl').open('a',encoding='utf-8')

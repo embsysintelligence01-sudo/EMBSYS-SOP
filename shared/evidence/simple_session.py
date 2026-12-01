@@ -82,7 +82,7 @@ def _publish_and_clean(root, stage, commit):
                 and not record.get('prediction') and not record.get('temporal_training_capture')):
             preserve_incomplete_capture(manifest)
     keep = {Path(name).parts[0] for name in commit['files']}
-    keep.update({stage.name, '.recording.lock', '.evidence.lock', 'pending_review', 'packet_sealing'})
+    keep.update({stage.name, '.recording.lock', '.evidence.lock', 'pending_review', 'packet_sealing', 'stone_state.json'})
     for path in root.iterdir():
         if path.name not in keep:
             if path.is_dir() and not path.is_symlink():

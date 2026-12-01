@@ -141,6 +141,11 @@ class PurityDiagnostics:
             cycle_id=getattr(worker, "continuous_cycle_id", None),
             latest_token=getattr(worker, "continuous_latest_token", None),
             continuous_stage=plain(getattr(worker, "continuous_stage", {})),
+            stone_initialization=plain(
+                getattr(
+                    getattr(worker, "continuous_monitor", None), "geometry_status", {}
+                )
+            ),
             directory=str(
                 getattr(getattr(worker, "continuous_monitor", None), "directory", "")
             ),

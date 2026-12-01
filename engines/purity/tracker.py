@@ -437,6 +437,7 @@ class Worker(QtCore.QThread):
         self.recording_hand_preview = None
         self.box_sample = None
         self.test_roi = to_poly(test_pts)
+        self.calibrated_working_zone = to_poly(test_pts)
         self.continuous_monitor = None
         self.continuous_pending_id = None
         self.continuous_target_uncertain = False
@@ -521,6 +522,7 @@ class Worker(QtCore.QThread):
                 self.set_stone(pts)
             elif kind == "test":
                 self.test_roi = to_poly(pts)
+                self.calibrated_working_zone = to_poly(pts)
             else:
                 setattr(self, kind, to_poly(pts))
 
@@ -533,7 +535,7 @@ class Worker(QtCore.QThread):
     def _sample_recording_box(self, frame, ts, dets, *, fresh_detections=True):
         # Hand observations continue between the sparse gold checks in rubbing focus.
         settings = self.recording_settings
-        if not settings or self.mode != 'LOCKED':
+        if not settings or self.mode not in ('ARMING', 'LOCKED'):
             self.box_sample = None
             return
         tracks = [dict(id=tr.id, state=tr.state, pos=tr.pos.copy(),
@@ -649,6 +651,8 @@ class Worker(QtCore.QThread):
         try:
             self.stone = StoneWatcher(grabber, stone_model, lambda: self.roi,
                                       min_interval=.2 if self.continuous_enabled else 0.)
+            from engines.purity.stone_geometry import configuration
+            self.stone.max_result_age = configuration()['max_source_age_seconds']
             self.stone.start()
             self.rubber = RubbingObserver(self.stone_box, generation_fn=lambda: self.flow_revision)
             last_ts, fps, t_prev = 0.0, 0.0, time.time()
@@ -853,6 +857,9 @@ class Worker(QtCore.QThread):
             return dict(frame=frame, timestamp=ts, mode=self.mode, revision=self.flow_revision,
                 box_settings=settings, box_sample=getattr(self, "box_sample", None),
                 stone=self.stone_box(), placement=self.test_roi,
+                stone_observation=getattr(self.stone, 'observation', None),
+                stone_error=getattr(self.stone, 'last_error', None),
+                stone_working_zone=self.stone_drawn if self.stone_drawn is not None else getattr(self,'calibrated_working_zone',None),
                 stone_detected=self.stone is not None and self.stone.present,
                 overlap_trigger_required=settings is None,
                 rubbing_trigger=getattr(self,'continuous_overlap_trigger',None),
@@ -878,10 +885,14 @@ class Worker(QtCore.QThread):
             if kind == 'hand_preview':
                 self.recording_hand_preview = payload['preview']
                 return
+            elif kind == 'camera_alignment_changed':
+                self.uncertain_ids=set(getattr(self,'uncertain_ids',set())) | {track.id for track in self.tracks}
+                self.event.emit(payload['message'],'info')
             elif kind == 'clearance_advisory':
                 self.event.emit(payload['message'],'info')
             elif kind == 'recording_area':
                 self.recording_area_points = payload['points']
+                self.recording_area_provisional = payload.get('provisional',False)
             elif kind == 'placement':
                 self.test_roi = np.asarray(payload['roi'], np.int32)
             elif kind == 'begin':
@@ -1110,6 +1121,10 @@ class Worker(QtCore.QThread):
 
     def stone_box(self):
         """Where the stone is: found automatically (it may be moved), else the drawn stone."""
+        monitor = getattr(self, 'continuous_monitor', None)
+        manager = getattr(monitor, 'geometry_manager', None)
+        if manager is not None and isinstance(manager.geometry,dict):
+            return tuple(manager.geometry['bbox'])
         if self.stone is not None and self.stone.bbox is not None:
             return self.stone.bbox
         return self.stone_drawn
@@ -1123,6 +1138,10 @@ class Worker(QtCore.QThread):
         it can't be found automatically: then it counts when its area is partly dark."""
         if self.stone is not None and self.stone.present:
             return True
+        monitor = getattr(self, 'continuous_monitor', None)
+        manager = getattr(monitor, 'geometry_manager', None)
+        if manager is not None and isinstance(manager.geometry,dict):
+            return True  # Historical model localization; visibility remains independent.
         if self.stone_drawn is None or frame is None:
             return False
         x1, y1, x2, y2 = self.stone_drawn
@@ -2013,7 +2032,7 @@ class Worker(QtCore.QThread):
         if box is not None:
             x1, y1, x2, y2 = box
             cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 165, 255), 2)
-            cv2.putText(vis, 'STONE GRIP AREA', (x1, max(20, y1-8)), FONT, .6, (0, 165, 255), 2)
+            cv2.putText(vis, 'STONE GRIP AREA'+(' (PROVISIONAL)' if getattr(self,'recording_area_provisional',False) else ''), (x1, max(20, y1-8)), FONT, .6, (0, 165, 255), 2)
         stone = self.stone_box()
         pending_id = self.continuous_pending_id if self.continuous_enabled else self.acid_pending_id
         pending = next((tr for tr in self.tracks if tr.id == pending_id), None)
@@ -2209,7 +2228,7 @@ class MainWindow(QtWidgets.QWidget):
         self.stone_grip_margin = QtWidgets.QSpinBox()
         self.stone_grip_margin.setRange(0, 100)
         self.stone_grip_margin.setSuffix(" %")
-        self.stone_grip_margin.setValue(self.zones.get('stone_grip_margin_percent', 20))
+        self.stone_grip_margin.setValue(self.zones.get('stone_grip_margin_percent', 25))
         self.stone_grip_margin.setToolTip("Extra width and height on each side of the detected stone. Changes apply between jewel cycles.")
         self.pinch_distance = QtWidgets.QSpinBox()
         self.pinch_distance.setRange(1, 3000)
@@ -2244,6 +2263,8 @@ class MainWindow(QtWidgets.QWidget):
         self.phase_label.setWordWrap(True)
         self.phase_label.setStyleSheet("font-weight: bold; font-size: 15px; color: #075985;")
         self.done_label = QtWidgets.QLabel("Completed jewels: none")
+        self.stone_readiness_label = QtWidgets.QLabel('Stone localization: pending; recording buffer starts with surveillance.')
+        self.stone_readiness_label.setWordWrap(True)
         self.done_label.setStyleSheet("font-weight: bold; color: #16803c;")
         self.before_instruction = QtWidgets.QLabel("Before stone: not captured yet")
         self.before_preview = QtWidgets.QLabel("Before stone image")
@@ -2343,6 +2364,7 @@ class MainWindow(QtWidgets.QWidget):
         side.addWidget(self.packet_status)
         side.addWidget(self.btn_rub_reference)
         side.addWidget(self.phase_label)
+        side.addWidget(self.stone_readiness_label)
         side.addWidget(self.done_label)
         side.addWidget(self.before_instruction)
         side.addWidget(self.before_preview)
@@ -2736,6 +2758,9 @@ class MainWindow(QtWidgets.QWidget):
         if self.sender() is not self.worker:
             return
         kind = payload['kind']
+        if kind=='geometry_status':
+            from engines.purity.stone_geometry import diagnostic_text
+            self.stone_readiness_label.setText(diagnostic_text(payload['data']))
         if 'completed' in payload:
             self.done_label.setText(' | '.join(f'J{jid} DONE' for jid in payload['completed']) or 'Completed jewels: none')
         if kind == 'storage':

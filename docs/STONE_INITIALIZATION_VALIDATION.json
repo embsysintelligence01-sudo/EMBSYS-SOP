@@ -1,0 +1,426 @@
+{
+  "date": "2026-12-01",
+  "baseline_branch": "backup/pre-stone-geometry-20261201",
+  "baseline_tests": {
+    "count": 77,
+    "status": "PASSED"
+  },
+  "parameters": {
+    "required_observations": 3,
+    "window_observations": 5,
+    "window_seconds": 5.0,
+    "max_source_age_seconds": 2.5,
+    "minimum_iou": 0.65,
+    "relative_center_tolerance": 0.08,
+    "minimum_area_ratio": 0.7,
+    "surface_hand_padding_ratio": 0.08,
+    "surface_hand_overlap": 0.08,
+    "hand_max_age_seconds": 0.65,
+    "surface_sample_seconds": 0.3,
+    "grip_gap_seconds": 2.5,
+    "minimum_confidence": 0.2,
+    "aruco_enabled": false
+  },
+  "labelled_synthetic_scenarios": [
+    {
+      "scenario": "clear_stone",
+      "source": "labelled synthetic localization observations",
+      "old_initialization_seconds": 0.6000000000000001,
+      "new_grip_available_seconds": 0.4,
+      "old_grip_availability": 0.8125,
+      "new_grip_availability": 0.875,
+      "revisions": 1,
+      "precise_corners_available": true,
+      "movement_recovery_seconds": null
+    },
+    {
+      "scenario": "gold_colour_rejected_by_old_HSV",
+      "source": "labelled synthetic localization observations",
+      "old_initialization_seconds": null,
+      "new_grip_available_seconds": 0.4,
+      "old_grip_availability": 0.0,
+      "new_grip_availability": 0.875,
+      "revisions": 1,
+      "precise_corners_available": true,
+      "movement_recovery_seconds": null
+    },
+    {
+      "scenario": "corners_covered",
+      "source": "labelled synthetic localization observations",
+      "old_initialization_seconds": null,
+      "new_grip_available_seconds": 0.4,
+      "old_grip_availability": 0.0,
+      "new_grip_availability": 0.875,
+      "revisions": 1,
+      "precise_corners_available": false,
+      "movement_recovery_seconds": null
+    },
+    {
+      "scenario": "complete_obstruction_with_calibration",
+      "source": "labelled synthetic localization observations",
+      "old_initialization_seconds": null,
+      "new_grip_available_seconds": 0.0,
+      "old_grip_availability": 0.0,
+      "new_grip_availability": 1.0,
+      "revisions": 0,
+      "precise_corners_available": false,
+      "movement_recovery_seconds": null
+    },
+    {
+      "scenario": "glare_localization_only",
+      "source": "labelled synthetic localization observations",
+      "old_initialization_seconds": null,
+      "new_grip_available_seconds": 0.4,
+      "old_grip_availability": 0.0,
+      "new_grip_availability": 0.875,
+      "revisions": 1,
+      "precise_corners_available": false,
+      "movement_recovery_seconds": null
+    },
+    {
+      "scenario": "bbox_fluctuation",
+      "source": "labelled synthetic localization observations",
+      "old_initialization_seconds": null,
+      "new_grip_available_seconds": 0.4,
+      "old_grip_availability": 0.0,
+      "new_grip_availability": 0.875,
+      "revisions": 1,
+      "precise_corners_available": true,
+      "movement_recovery_seconds": null
+    },
+    {
+      "scenario": "slow_CPU_observations",
+      "source": "labelled synthetic localization observations",
+      "old_initialization_seconds": null,
+      "new_grip_available_seconds": 1.8,
+      "old_grip_availability": 0.0,
+      "new_grip_availability": 0.75,
+      "revisions": 1,
+      "precise_corners_available": true,
+      "movement_recovery_seconds": null
+    },
+    {
+      "scenario": "temporary_model_failure",
+      "source": "labelled synthetic localization observations",
+      "old_initialization_seconds": 0.6000000000000001,
+      "new_grip_available_seconds": 0.4,
+      "old_grip_availability": 0.8125,
+      "new_grip_availability": 0.875,
+      "revisions": 1,
+      "precise_corners_available": true,
+      "movement_recovery_seconds": null
+    },
+    {
+      "scenario": "genuine_movement",
+      "source": "labelled synthetic localization observations",
+      "old_initialization_seconds": 0.6000000000000001,
+      "new_grip_available_seconds": 0.4,
+      "old_grip_availability": 0.8125,
+      "new_grip_availability": 0.875,
+      "revisions": 2,
+      "precise_corners_available": true,
+      "movement_recovery_seconds": 0.3999999999999999
+    },
+    {
+      "scenario": "immediate_rubbing_with_calibration",
+      "source": "labelled synthetic localization observations",
+      "old_initialization_seconds": null,
+      "new_grip_available_seconds": 0.0,
+      "old_grip_availability": 0.0,
+      "new_grip_availability": 1.0,
+      "revisions": 1,
+      "precise_corners_available": false,
+      "movement_recovery_seconds": null
+    },
+    {
+      "scenario": "single_false_localization",
+      "source": "labelled synthetic localization observations",
+      "old_initialization_seconds": null,
+      "new_grip_available_seconds": null,
+      "old_grip_availability": 0.0,
+      "new_grip_availability": 0.0,
+      "revisions": 0,
+      "precise_corners_available": false,
+      "movement_recovery_seconds": null
+    }
+  ],
+  "parameter_grid": [
+    {
+      "required": 2,
+      "relative_tolerance": 0.04,
+      "iou": 0.55,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 2,
+      "relative_tolerance": 0.04,
+      "iou": 0.65,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 2,
+      "relative_tolerance": 0.04,
+      "iou": 0.75,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 2,
+      "relative_tolerance": 0.08,
+      "iou": 0.55,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 2,
+      "relative_tolerance": 0.08,
+      "iou": 0.65,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 2,
+      "relative_tolerance": 0.08,
+      "iou": 0.75,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 2,
+      "relative_tolerance": 0.12,
+      "iou": 0.55,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 2,
+      "relative_tolerance": 0.12,
+      "iou": 0.65,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 2,
+      "relative_tolerance": 0.12,
+      "iou": 0.75,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 3,
+      "relative_tolerance": 0.04,
+      "iou": 0.55,
+      "scenarios_with_grip": 9,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 3,
+      "relative_tolerance": 0.04,
+      "iou": 0.65,
+      "scenarios_with_grip": 9,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 3,
+      "relative_tolerance": 0.04,
+      "iou": 0.75,
+      "scenarios_with_grip": 9,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 3,
+      "relative_tolerance": 0.08,
+      "iou": 0.55,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 3,
+      "relative_tolerance": 0.08,
+      "iou": 0.65,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 3,
+      "relative_tolerance": 0.08,
+      "iou": 0.75,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 3,
+      "relative_tolerance": 0.12,
+      "iou": 0.55,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 3,
+      "relative_tolerance": 0.12,
+      "iou": 0.65,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 3,
+      "relative_tolerance": 0.12,
+      "iou": 0.75,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 4,
+      "relative_tolerance": 0.04,
+      "iou": 0.55,
+      "scenarios_with_grip": 9,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 4,
+      "relative_tolerance": 0.04,
+      "iou": 0.65,
+      "scenarios_with_grip": 9,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 4,
+      "relative_tolerance": 0.04,
+      "iou": 0.75,
+      "scenarios_with_grip": 9,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 4,
+      "relative_tolerance": 0.08,
+      "iou": 0.55,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 4,
+      "relative_tolerance": 0.08,
+      "iou": 0.65,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 4,
+      "relative_tolerance": 0.08,
+      "iou": 0.75,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 4,
+      "relative_tolerance": 0.12,
+      "iou": 0.55,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 4,
+      "relative_tolerance": 0.12,
+      "iou": 0.65,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    },
+    {
+      "required": 4,
+      "relative_tolerance": 0.12,
+      "iou": 0.75,
+      "scenarios_with_grip": 10,
+      "false_localization_available": 0.0
+    }
+  ],
+  "labelled_evidence_controls": {
+    "source": "labelled synthetic controls; not physical rates",
+    "baseline_cases": [
+      {
+        "scenario": "obstructed_baseline_with_real_earlier_frame",
+        "expected_recovery": true,
+        "recovered": true
+      },
+      {
+        "scenario": "late_baseline_with_real_earlier_frame",
+        "expected_recovery": true,
+        "recovered": true
+      },
+      {
+        "scenario": "no_usable_earlier_frame",
+        "expected_recovery": false,
+        "recovered": false
+      },
+      {
+        "scenario": "only_post_candidate_frame",
+        "expected_recovery": false,
+        "recovered": false
+      }
+    ],
+    "baseline_recovery_rate": 1.0,
+    "false_baseline_recoveries": 0,
+    "trigger_cases": [
+      {
+        "scenario": "grip_and_jewellery",
+        "expected_events": 1,
+        "observed_events": 1
+      },
+      {
+        "scenario": "hand_without_jewellery",
+        "expected_events": 0,
+        "observed_events": 0
+      },
+      {
+        "scenario": "jewellery_without_hand",
+        "expected_events": 0,
+        "observed_events": 0
+      },
+      {
+        "scenario": "open_hand_with_jewellery",
+        "expected_events": 0,
+        "observed_events": 0
+      },
+      {
+        "scenario": "grip_outside_working_zone",
+        "expected_events": 0,
+        "observed_events": 0
+      }
+    ],
+    "false_trigger_rate": 0.0,
+    "missed_trigger_rate": 0,
+    "duplicate_events": 0
+  },
+  "retained_frame_comparison": {
+    "source": "real retained camera frames, not a fresh physical acceptance session",
+    "frames": 32,
+    "old_initialization_seconds": 1.0302717685699463,
+    "new_grip_available_seconds": 0.33477091789245605,
+    "old_grip_availability": 0.8125,
+    "new_grip_availability": 0.9375,
+    "mean_model_seconds": 0.18884183409363686,
+    "limitation": "Subset of retained frames; no independently labelled rubbing/grip or chemical application times. Not a false-trigger or baseline-recovery rate."
+  },
+  "recorded_video_comparison": {
+    "source": "local recorded video fragment",
+    "frames": 30,
+    "old_initialization_seconds": null,
+    "new_grip_available_seconds": 0.8241758241758241,
+    "old_grip_availability": 0.0,
+    "new_grip_availability": 0.9,
+    "mean_model_seconds": 0.19034041143325642,
+    "limitation": "Subset of retained frames; no independently labelled rubbing/grip or chemical application times. Not a false-trigger or baseline-recovery rate."
+  },
+  "offline_validation_resources": {
+    "wall_seconds": 18.533997218000877,
+    "cpu_seconds": 22.690571588,
+    "peak_rss_mb": 743.63671875
+  },
+  "physical_acceptance": "PENDING",
+  "physical_error_rates": {
+    "physical_false_trigger_rate": "Needs independently labelled actions",
+    "physical_missed_trigger_rate": "Needs independently labelled actions",
+    "physical_baseline_recovery_rate": "Needs confirmed pre-application visibility labels"
+  }
+}

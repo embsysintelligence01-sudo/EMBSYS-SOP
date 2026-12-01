@@ -61,6 +61,9 @@ from engines.purity.pickup_trigger import HAND, PICKUP_STATES, visibility, choos
 PHASE_TITLES = {
     'WAIT_FOR_CONTACT': 'WAITING FOR JEWEL / STONE OVERLAP',
     'WAIT_FOR_BOX': 'WAITING FOR GRIP NEAR STONE',
+    'STONE_LOCALIZATION_PENDING': 'STONE LOCALIZATION PENDING — RECORDING BUFFER ACTIVE',
+    'WAIT_FOR_GRIP': 'GRIP REGION AVAILABLE — WAITING FOR PICKUP / GRIP',
+    'PROVISIONAL_GRIP': 'PROVISIONAL WORKING ZONE — RECORDING BUFFER ACTIVE',
     'CONTACT_POSSIBLE': 'POSSIBLE JEWEL CONTACT / RECORDING',
     'BEFORE_CAPTURE': 'CAPTURING BEFORE STONE', 'BEFORE_READY': 'BEFORE STONE CAPTURED',
     'WAIT_FOR_STONE': 'WAITING FOR CLEAR STONE', 'RUBBING': 'RUBBING CONTACT OBSERVED',
@@ -465,6 +468,152 @@ class ContinuousMonitor(threading.Thread):
         self.last_cycle_id=None
         self.storage_worker=None
         self.baseline_hands = None
+        self.geometry_manager = None
+        self.surface_visibility = dict(state='UNKNOWN')
+        self.surface_job = None
+        self.surface_sample = None
+        self.last_surface_request = -float('inf')
+        self.geometry_alignment_revision = 0
+        self.geometry_alignment_transform = np.eye(3,dtype=np.float64)
+        self.calibration_zone_key = None
+        self.aruco_reference = None
+        self.aruco_status = dict(state='DISABLED')
+        self.geometry_audit_future = None
+        self.last_geometry_audit = -float('inf')
+
+    def enable_geometry_manager(self, config=None):
+        from engines.purity.stone_geometry import StoneGeometryManager
+        self.geometry_manager = StoneGeometryManager(config)
+        if self.baseline_hands is not None:self.baseline_hands.padding_ratio=self.geometry_manager.config['surface_hand_padding_ratio']
+        if self.geometry_manager.config.get('aruco_enabled'):
+            try:
+                from engines.sealing.aruco_reference import ArucoReference
+                self.aruco_reference = ArucoReference()
+                self.aruco_status=dict(state='WAITING_MARKER',limitation='Single-marker planar reference; calibration fallback remains provisional.')
+                if self.baseline_hands is not None:self.baseline_hands.reference_observer=self.aruco_reference
+            except Exception as exc:self.aruco_status=dict(state='UNAVAILABLE',reason=str(exc))
+
+    def _geometry_observe(self, snap):
+        """Persistent localization and timestamped visibility have separate owners."""
+        from engines.purity.stone_geometry import rectangle
+        manager = self.geometry_manager
+        ts, frame = snap['timestamp'], snap['frame']
+        config = manager.config
+        self.surface_sample = None
+        if self.surface_job is not None:
+            job, image, observed, quad, revision = self.surface_job
+            if job is None or job.done():
+                try:value = job.result() if job is not None else dict(status='UNAVAILABLE')
+                except Exception as exc:value=dict(status='UNAVAILABLE',error=str(exc))
+                age = ts-observed
+                if not 0<=age<=config['hand_max_age_seconds']:state='STALE'
+                elif value.get('status') not in ('OBSERVED','NO_HAND_OBSERVED'):state='UNKNOWN'
+                else:
+                    try:
+                        state=clear_surface(None,np.ones((256,256),np.uint8),hand_observation=value,
+                            require_landmarks=True,obstruction_limit=config['surface_hand_overlap'])['state']
+                    except RuntimeError:state='OBSTRUCTED'
+                self.surface_visibility = dict(state=state,timestamp=observed,hands=value.get('hands'),
+                                               geometry_revision=revision,limitation='Landmarks are approximate; no detection is not proof of clearance.')
+                if state in ('NO_OVERLAP_OBSERVED','NO_HAND_OBSERVED') and manager.geometry is not None and manager.geometry.get('quad') is not None and revision==manager.revision:
+                    self.surface_sample = (observed,image,quad,revision)
+                alignment=value.get('camera_alignment')
+                if alignment is not None:self.aruco_status=dict(alignment)
+                if alignment is not None and alignment['state']=='CAMERA_MOVED' and 0<=age<=config['hand_max_age_seconds']:
+                    self.geometry_alignment_revision+=1
+                    self.geometry_alignment_transform=np.asarray(alignment['matrix'])@self.geometry_alignment_transform
+                    self.emit('camera_alignment_changed',timestamp=observed,
+                        message='Camera alignment changed; historical jewel identities retained with positional uncertainty.')
+                self.surface_job = None
+        last = self.surface_visibility.get('timestamp')
+        if last is None or not 0<=ts-last<=config['hand_max_age_seconds']:
+            self.surface_visibility = dict(self.surface_visibility,state='STALE' if last is not None else 'UNKNOWN')
+        previous_precise=manager.geometry is not None and manager.geometry.get('quad') is not None
+        moved = manager.observe(snap.get('stone_observation'),ts,frame.shape,
+                                obstruction=self.surface_visibility['state'],
+                                alignment_revision=self.geometry_alignment_revision)
+        if moved or (getattr(self,'last_geometry_revision',manager.revision)!=manager.revision and self.active is not None):
+            a=self.active
+            incompatible=previous_precise or a is not None and (a.get('baseline_at') is not None or a.get('reference') is not None)
+            if a is not None and incompatible:
+                a.setdefault('invalidated_geometry',[]).append(copy.deepcopy(a.get('geometry_status',{})))
+                a['invalidated_geometry']=a['invalidated_geometry'][-10:]
+                a['geometry_invalidated_at']=ts
+                a['geometry_epoch_start']=ts
+                a['reference_alignment_uncertain']=True
+                a['baseline_candidates']=[]
+                a['baseline_hand_samples']={}
+                a['application_verifier']=None
+                a['mask']=a['mask_candidate']=None
+                a['reference']=None
+                a['poses']=[];a['reaction_poses']=[]
+                a['mask_evidence_status']='UNVERIFIED_STONE_MOVEMENT'
+                a['issues'].append('Stone/camera movement confirmed; earlier baseline and rubbing alignment invalidated. Recording continued.')
+                if a['acid_onset'] is None:
+                    a['baseline_at']=a['surface_ready_at']=a['returned']=None
+                    a['fresh_gate']=None
+            self.reference=None;self.clear_history.clear()
+            if self.reference_job is not None:self.reference_job.cancel();self.reference_job=None
+            if self.mask_job is not None:self.mask_job[0].cancel();self.mask_job=None
+            self.reference_owner=None
+            self.emit('status',message=('Stone/camera geometry changed; preserving recording and marking earlier alignment uncertain.' if incompatible else
+                'Stone localization refined; provisional recording continues and new evidence can be checked independently.'))
+        self.last_geometry_revision=manager.revision
+        geometry=manager.geometry
+        quad=None if geometry is None else geometry.get('quad')
+        if quad is not None and not previous_precise and self.active is not None:
+            a=self.active
+            earliest=min(geometry.get('corner_source_timestamps') or [geometry['quad_timestamp']])
+            a['geometry_epoch_start']=max(a.get('geometry_epoch_start',earliest),earliest)
+            a['issues'].append('Precise stone geometry became available after provisional capture; only supported geometry frames are used for alignment.')
+        self.pose.geometry_quad=None if quad is None else quad.copy()
+        self.pose.quad=None if quad is None else quad.copy()
+        self.pose.geometry_bounds=None if geometry is None else tuple(geometry['bbox'])
+        self.pose.geometry_ts=None if geometry is None else geometry.get('quad_timestamp')
+        self.pose.uncertain=self.surface_visibility['state'] not in ('NO_OVERLAP_OBSERVED','NO_HAND_OBSERVED')
+        if quad is not None:self.pose.stable_since=geometry['timestamp']
+        calibration=snap.get('stone_working_zone')
+        key=tuple(np.asarray(calibration).reshape(-1)) if calibration is not None else None
+        if key!=self.calibration_zone_key:
+            self.calibration_zone_key=key
+            self.geometry_alignment_transform=np.eye(3,dtype=np.float64)
+        if calibration is not None and not np.array_equal(self.geometry_alignment_transform,np.eye(3)):
+            zone=np.asarray(calibration,np.float32)
+            if zone.shape==(4,):zone=rectangle(zone)
+            calibration=cv2.perspectiveTransform(zone[None],self.geometry_alignment_transform)[0]
+        grip=manager.grip(frame.shape,(snap.get('box_settings') or {}).get('margin_percent',25),calibration)
+        self.grip_status=grip
+        if ts-self.last_surface_request>=config['surface_sample_seconds'] and self.surface_job is None and self.baseline_hands is not None:
+            support=quad if quad is not None else rectangle(grip['bbox']) if grip.get('bbox') is not None else None
+            if support is not None:
+                self.last_surface_request=ts
+                self.surface_job=(self.baseline_hands.request(frame,support,ts),frame,ts,support.copy(),manager.revision)
+        if geometry is not None and self.placement_auto:
+            box=np.asarray(geometry['bbox'],float);pad=.2*max(box[2:]-box[:2]);box+=(-pad,-pad,pad,pad)
+            placement=rectangle(box)
+            if self.placement is None or not np.array_equal(self.placement,placement):
+                self.placement=placement;self.emit('placement',roi=placement,geometry_revision=manager.revision)
+        if self.surface_sample is not None:
+            observed,image,source_quad,source_revision=self.surface_sample
+            compatible=(source_revision==manager.revision and image.shape[:2]==frame.shape[:2] and manager.geometry is not None and manager.geometry.get('quad') is not None)
+            if compatible and (not self.clear_history or observed>self.clear_history[-1][0]):self.clear_history.append((observed,image,source_quad.copy()))
+            if compatible and self.active is None and self.reference_job is None and observed-self.last_reference>=2:
+                self.last_reference=observed;self.reference_owner=None
+                self.reference_job=self.pool.submit(RubReference,self.models,image,observed,source_quad,self.revision)
+        self.geometry_status=dict(manager.snapshot(ts),visibility=dict(self.surface_visibility),grip=dict(grip),aruco=dict(self.aruco_status))
+        self.geometry_status['detector_error']=snap.get('stone_error')
+        written=getattr(self.journal,'last_persisted_at',None)
+        self.geometry_status['recording']=dict(state='OPERATIONAL' if not self.journal.closed and written is not None and 0<=ts-written<=config['max_source_age_seconds'] else 'PENDING_OR_STALLED',last_written=written)
+        self.geometry_status['hand_runtime']=dict(state='UNAVAILABLE' if self.box_trigger.hand_error else 'READY' if self.box_trigger.hands is not None else 'INITIALIZING',error=self.box_trigger.hand_error)
+        self.geometry_status['identity']=dict(state=snap['mode'],observed_ids=[tr['id'] for tr in snap['tracks']])
+        self.geometry_status['evidence']=dict(recording_cycle=self.active['id'] if self.active is not None else None,
+            assignment=recording_assignment(self.active) if self.active is not None else {},verification='INDEPENDENT_CHECKS_REQUIRED')
+        if ts-self.last_geometry_audit>=1 and (self.geometry_audit_future is None or self.geometry_audit_future.done()):
+            self.last_geometry_audit=ts
+            self.geometry_audit_future=self.report_pool.submit(atomic_json,self.directory/'stone_state.json',
+                dict(self.geometry_status,recording_buffer_last_written=getattr(self.journal,'last_persisted_at',None)))
+            self.emit('geometry_status',data=self.geometry_status)
+        return False  # Current-frame surface clearance is never inferred from an older landmark result.
 
     def enable_hand_baselines(self, checks=None):
         from engines.purity.baseline_hands import BaselineHandChecks
@@ -565,6 +714,7 @@ class ContinuousMonitor(threading.Thread):
     def run(self):
         try:
             self.enable_hand_baselines()
+            self.enable_geometry_manager()
             if self.retention_policy.enabled and self.retention_policy.simple_output:
                 from live_retention import LiveRetention
                 self.storage_worker=LiveRetention(self.directory,self.retention_policy,self.journal,self.emit,
@@ -723,6 +873,11 @@ class ContinuousMonitor(threading.Thread):
                            fresh_acid_status='WAITING_FOR_BASELINE', stone_observations=[],
                            application_verifier=None, acid_candidate_events=[],
                            contact_closed_at=None, contact_close_reason=None, return_probe=None)
+        if self.geometry_manager is not None:
+            self.active['initial_geometry']=copy.deepcopy(getattr(self,'geometry_status',{}))
+            self.active['geometry_revision']=self.geometry_manager.revision
+            if getattr(self,'grip_status',{}).get('provisional'):
+                self.active['issues'].append('Recording started with provisional or retained stone localization; precise alignment is independently verified.')
         self._residue_snapshot(self.active,self.acid_history.snapshot(ts))
         if self.active['reference'] is None and self.reference_job is None:
             candidates=[c for c in self.clear_history if ts-3<=c[0]<ts]
@@ -1047,6 +1202,12 @@ class ContinuousMonitor(threading.Thread):
         if context is None:
             return  # A detection without its own source geometry cannot arm capture.
         frame, quad, clear, geometry_known = context[:4]
+        if self.geometry_manager is not None and a is not None and a['id']==cycle_id and found:
+            a.setdefault('possible_acid_first_at',observed)
+            a.setdefault('possible_acid_events',[]).append(dict(timestamp=observed,
+                detections=copy.deepcopy(found),verification='POSSIBLE_ONLY',baseline_available=a.get('baseline_at') is not None,
+                geometry_revision=self.geometry_manager.revision))
+            a['possible_acid_events']=a['possible_acid_events'][-30:]
         baseline_sample = len(context)>4 and context[4]
         if (a is not None and a['id']==cycle_id and a['acid_onset'] is None
                 and (a.get('baseline_at') is None or (found and observed<a['baseline_at'] and not baseline_sample))):
@@ -1286,6 +1447,8 @@ class ContinuousMonitor(threading.Thread):
 
     def _inactivity(self,a,snap,stone,previous_ts):
         ts=snap['timestamp']
+        if self.geometry_manager is not None and a.get('possible_acid_first_at') is not None and ts<a['possible_acid_first_at']+5:
+            return False  # Preserve candidate reaction footage; never declare it verified.
         if previous_ts>0 and ts-previous_ts>1:
             # A missing stream is unknown time, not observed inactivity.
             a['last_activity']+=ts-previous_ts
@@ -1331,7 +1494,8 @@ class ContinuousMonitor(threading.Thread):
 
     def _box_cue(self, snap):
         settings = snap['box_settings']
-        key = (snap['revision'], settings['points'], settings['pinch_px'], settings['gold_fallback'],
+        region_key = ('PERSISTENT_STONE',) if self.geometry_manager is not None else settings['points']
+        key = (snap['revision'], region_key, settings['pinch_px'], settings['gold_fallback'],
                settings.get('hand', 'Any'))
         if key != self.box_key:
             self.box_key = key
@@ -1369,8 +1533,9 @@ class ContinuousMonitor(threading.Thread):
             if not preparing and job_key == key:
                 self.box_attempt_pending = self.box_trigger.hold is not None
                 self.emit('hand_preview', preview=self.box_trigger.preview)
-            if (cue and job_key == key and snap['mode'] == 'LOCKED'
-                    and 0 <= snap['timestamp'] - cue['confirmed_at'] <= .75):
+            if (cue and job_key == key and (snap['mode'] == 'LOCKED' or
+                    self.geometry_manager is not None and cue.get('provisional') and snap['mode']=='ARMING')
+                    and 0 <= snap['timestamp'] - cue['confirmed_at'] <= (self.geometry_manager.config['grip_gap_seconds'] if self.geometry_manager is not None else .75)):
                 return cue
             if cue and job_key == key:
                 self.box_trigger.discard_cue(cue)
@@ -1383,7 +1548,7 @@ class ContinuousMonitor(threading.Thread):
             self.box_job = self.box_pool.submit(self.box_trigger.prepare, key), key, True
             return None
         sample = snap.get('box_sample')
-        if sample is None or snap['mode'] != 'LOCKED':
+        if sample is None or (snap['mode'] != 'LOCKED' and not (self.geometry_manager is not None and snap['mode']=='ARMING')):
             return None
         frame, ts, tracks, dets = sample
         live_ts = snap['timestamp']
@@ -1399,6 +1564,14 @@ class ContinuousMonitor(threading.Thread):
     def _select_box_cycle(self, snap):
         cue = self._box_cue(snap)
         if cue is None:
+            if self.geometry_manager is not None and self.active is None:
+                grip=getattr(self,'grip_status',{})
+                if not grip.get('points'):
+                    self._phase('STONE_LOCALIZATION_PENDING', 'Stone localization pending; show the stone or configure its working zone. Session recording buffer remains active.')
+                else:
+                    self._phase('PROVISIONAL_GRIP' if grip.get('provisional') else 'WAIT_FOR_GRIP',
+                        'Grip region available ('+grip.get('source','unknown')+'); waiting for jewellery pickup and a hand grip. Surface visibility is '+self.surface_visibility['state']+'.')
+                return
             if self.active is None and not snap['box_settings']['points']:
                 self._phase('WAIT_FOR_BOX', 'Waiting for a clear, settled stone to set the recording area.')
             elif self.active is None and not self.box_error and snap['mode'] == 'LOCKED':
@@ -1535,12 +1708,17 @@ class ContinuousMonitor(threading.Thread):
             self.placement = snap.get('placement')
             self.placement_auto = self.placement is None
             self.last_reference = -1e9
+            if self.geometry_manager is not None:self.geometry_alignment_revision+=1
         self._visibility(snap, ts)
         stone = snap.get('stone')
         if stone is None and self.pose.quad is not None:
             stone = box_of(self.pose.quad)
         previous_generation = self.pose.generation
-        clear = self.pose.update(frame, ts, stone)
+        clear = (self._geometry_observe(snap) if self.geometry_manager is not None else
+                 self.pose.update(frame, ts, stone))
+        if self.geometry_manager is not None:
+            known=self.geometry_manager.geometry
+            stone=tuple(known['bbox']) if known is not None else tuple(self.grip_status['bbox']) if self.grip_status.get('bbox') is not None else None
         if self.pose.generation != previous_generation:
             self.reference = None
             self.clear_history.clear()
@@ -1589,7 +1767,18 @@ class ContinuousMonitor(threading.Thread):
         box_mode = snap.get('box_settings') is not None
         if box_mode:
             settings = snap['box_settings']
-            if 'margin_percent' in settings:
+            if self.geometry_manager is not None:
+                points=self.grip_status.get('points',())
+                if points!=self.recording_points:
+                    self.recording_points=points
+                    self.emit('recording_area',points=points,quality=self.grip_status.get('source'),provisional=self.grip_status.get('provisional'))
+                written=getattr(self.journal,'last_persisted_at',None)
+                recording_continuous=(written is not None and 0<=ts-written<=self.geometry_manager.config['max_source_age_seconds'] and
+                    not any(p['reason'].startswith('camera_gap') and p['end']>=ts-self.geometry_manager.config['grip_gap_seconds'] for p in self.journal.problems[-16:]))
+                snap=dict(snap,stone=stone,box_settings=dict(settings,points=points,home_exclusion=stone,
+                          recording_continuous=recording_continuous,grip_gap_seconds=self.geometry_manager.config['grip_gap_seconds'],
+                          allow_provisional_without_identity=True,localization_provisional=self.grip_status.get('provisional',True)))
+            elif 'margin_percent' in settings:
                 observing = self.box_job is not None and not self.box_job[2]
                 if observing and self.recording_points:
                     points = self.recording_points
@@ -1643,6 +1832,11 @@ class ContinuousMonitor(threading.Thread):
                 self._new_cycle(candidate, snap, ts)
                 a = self.active
         if a is not None:
+            if self.geometry_manager is not None:
+                a['geometry_status']=copy.deepcopy(self.geometry_status)
+                geometry=self.geometry_manager.geometry
+                if geometry is not None and geometry.get('quad') is not None and (not a['poses'] or geometry['quad_timestamp']>a['poses'][-1][0]):
+                    a['poses'].append((geometry['quad_timestamp'],geometry['quad'].copy()))
             trigger=snap.get('rubbing_trigger')
             if (a.get('overlap_trigger_required') and a.get('rubbing_started_at') is None
                     and trigger and trigger.get('cycle_token')==a['id']
@@ -1962,6 +2156,7 @@ class ContinuousMonitor(threading.Thread):
 
     @staticmethod
     def _quad_at(a, ts):
+        if ts<a.get('geometry_epoch_start',-float('inf')):return None
         poses = list(a['poses'])
         geometry_start = a.get('baseline_at') or a.get('acid_onset')
         if geometry_start is not None and ts >= geometry_start:
@@ -2075,6 +2270,17 @@ class ContinuousMonitor(threading.Thread):
         record['acid_evidence_source']=backup.get('acid',{}).get('source',
             'RECORDED_MODEL_RECOVERY' if a.get('acid_recovered') else 'LIVE_DETECTION' if a.get('acid_onset') is not None else 'UNVERIFIED')
         record['acid_detector_input'] = 'PADDED_STONE_CROP'
+        if self.geometry_manager is not None:
+            record['stone_initialization']=dict(initial=a.get('initial_geometry'),latest=a.get('geometry_status'),
+                alignment_status='INVALIDATED_BY_MOVEMENT' if a.get('geometry_invalidated_at') else 'INDEPENDENT_EVIDENCE_CHECKS',
+                events=[dict(event) for event in self.geometry_manager.events if event['timestamp']<=(a.get('finished') or max(self.last_ts,a['started']))],
+                invalidated=a.get('invalidated_geometry',[]))
+            record['possible_acid_events']=copy.deepcopy(a.get('possible_acid_events',[]))
+            record['possible_acid_first_at']=a.get('possible_acid_first_at')
+            record['geometry_verification']='UNVERIFIED_MOVEMENT' if a.get('geometry_invalidated_at') else 'INDEPENDENT_VERIFICATION_REQUIRED'
+            record['alignment_mode']=('INVALIDATED_GEOMETRY_REVISION' if a.get('geometry_invalidated_at') else
+                'PERSISTENT_MODEL_CORNERS_LIMITED_MOTION' if (a.get('geometry_status') or {}).get('geometry')=='VALIDATED_CORNERS' else
+                'PROVISIONAL_LOCALIZATION_NO_PRECISE_ALIGNMENT')
         record['issues'] = list(record.get('issues', []))
         record['baseline_hand_check'] = self._baseline_quality(a)
         if self.baseline_hands is not None and record['baseline_hand_check']['status'] != 'USABLE_COMPARISON':
@@ -2481,7 +2687,7 @@ class ContinuousMonitor(threading.Thread):
                 canvas[crop.shape[0]:] = legend
                 record['acid_rub_comparison_image'] = self._picture(a['directory'], 'rub_and_acid_locations', canvas)
                 record['acid_detection_image'] = self._picture(a['directory'], 'acid_detected', detection)
-            baseline_usable = self.baseline_hands is None or record['baseline_hand_check']['status'] == 'USABLE_COMPARISON'
+            baseline_usable = (self.baseline_hands is None or record['baseline_hand_check']['status'] == 'USABLE_COMPARISON') and not a.get('geometry_invalidated_at')
             if baseline_usable and verified_crop and baseline and transition and observation and self.classifier is not None and record['reaction_coverage_status']=='COMPLETE':
                 # Preserve the exact supported runtime output, even with process warnings.
                 if self.retention_policy.enabled:

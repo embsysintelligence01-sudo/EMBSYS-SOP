@@ -35,6 +35,9 @@ class StoneWatcher(threading.Thread):
         self.bbox = None
         self.found_t = 0.0
         self.running = True
+        self.observation = None
+        self.model_observation = None
+        self.last_error = None
 
     @property
     def present(self):
@@ -47,7 +50,7 @@ class StoneWatcher(threading.Thread):
                 time.sleep(.005)
                 continue
             frame, ts = self.grabber.latest(copy_frame=False)
-            if frame is None or time.time() - ts > STONE_RESULT_MAX_AGE_S:
+            if frame is None or time.time() - ts > getattr(self, 'max_result_age', STONE_RESULT_MAX_AGE_S):
                 self.bbox, self.found_t = None, 0.0
                 time.sleep(0.005)
                 continue
@@ -59,6 +62,7 @@ class StoneWatcher(threading.Thread):
                 self.update(frame, captured_at=ts)
             except Exception as exc:
                 self.bbox, self.found_t = None, 0.0
+                self.last_error = str(exc)
                 write_log(f"STONE ERROR  OpenVINO prediction failed: {exc}")
             # Immediately take the newest frame; never queue frames or repeat one.
 
@@ -71,21 +75,28 @@ class StoneWatcher(threading.Thread):
         same_roi = ((roi is None and current_roi is None)
                     or (roi is not None and current_roi is not None
                         and np.array_equal(roi, current_roi)))
-        if time.time() - observed_at > STONE_RESULT_MAX_AGE_S or not same_roi:
+        stale = time.time() - observed_at > getattr(self, 'max_result_age', STONE_RESULT_MAX_AGE_S)
+        if stale or not same_roi:
             box = None
         self.bbox = box
         self.found_t = observed_at if box is not None else 0.0
+        detail = self.model_observation if box is not None else {}
+        self.observation = dict(detail or {}, bbox=box, timestamp=observed_at,
+                                confidence=(detail or {}).get('confidence', 0.),
+                                status='STALE' if stale else 'ROI_CHANGED' if not same_roi else 'DETECTED' if box is not None else 'MISSING')
+        self.last_error = None
 
     def model_box(self, frame, roi=None):
         """Highest-confidence stone detection whose centre lies in the ROI."""
         if self.model is None:
             return None
-        r = self.model.predict(frame, imgsz=640, conf=STONE_CONF, device=DEVICE, verbose=False)[0]
+        self.model_observation = None
+        r = self.model.predict(frame, imgsz=640, conf=STONE_CONF, device=DEVICE, verbose=False, return_masks=True)[0]
         if r.boxes is None or len(r.boxes) == 0:
             return None
         h, w = frame.shape[:2]
         best = None
-        for b, confidence in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy()):
+        for index, (b, confidence) in enumerate(zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy())):
             if confidence < STONE_CONF or not np.isfinite(b).all():
                 continue
             x1, y1, x2, y2 = np.clip(b, (0, 0, 0, 0), (w, h, w, h)).astype(int)
@@ -95,7 +106,15 @@ class StoneWatcher(threading.Thread):
             if roi is not None and cv2.pointPolygonTest(roi, centre, False) < 0:
                 continue
             if best is None or confidence > best[0]:
-                best = (float(confidence), (int(x1), int(y1), int(x2), int(y2)))
+                best = (float(confidence), (int(x1), int(y1), int(x2), int(y2)), index)
+        if best is not None:
+            from engines.purity.stone_geometry import segmentation_geometry
+            masks = getattr(r, 'masks', None)
+            data = getattr(masks, 'data', None) if masks is not None else None
+            mask = data[best[2]].cpu().numpy() if data is not None else None
+            quad, polygon = segmentation_geometry(mask, best[1])
+            self.model_observation = dict(confidence=best[0], quad=quad, polygon=polygon,
+                                          segmentation_available=mask is not None)
         return best[1] if best else None
 
 

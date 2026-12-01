@@ -237,6 +237,12 @@ class PurityView:
                 text = "Provisional\n" + text
             self.window.table.item(index, 4).setText(text)
         diagnostic = data.get("purity", {})
+        if diagnostic.get("stone_initialization"):
+            from engines.purity.stone_geometry import diagnostic_text
+
+            self.window.stone_readiness_label.setText(
+                diagnostic_text(diagnostic["stone_initialization"])
+            )
         if diagnostic.get("directory"):
             self.window.recordings_location.setText(
                 "Recordings saved automatically to: " + diagnostic["directory"]

@@ -128,3 +128,8 @@ runtime/environments/controller/bin/python deployment/replay_acceptance.py --eng
 A backend replay profile requires an existing video and `--runtime` under
 `runtime/validation/`; it cannot use the production database. Do not infer
 physical hardware validation from replay results.
+
+For the production stone localization, provisional recording and calibration policy,
+see [robust stone initialization](PRODUCTION_STONE_INITIALIZATION.md). The new
+`configs/stone_geometry.json` file must accompany source deployment; model assets
+and installed dependency versions are unchanged.

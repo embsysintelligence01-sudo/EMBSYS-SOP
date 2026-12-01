@@ -21,7 +21,20 @@ def mask_box(mask):
     return x, y, x+w, y+h
 
 
-def clear_surface(frame, stone_mask):
+def clear_surface(frame, stone_mask, hand_observation=None, require_landmarks=False, obstruction_limit=.08):
+    if require_landmarks:
+        if hand_observation is None or hand_observation.get('status') not in ('OBSERVED','NO_HAND_OBSERVED'):
+            raise RuntimeError('SURFACE UNVERIFIED - hand landmarks missing or unavailable')
+        region=stone_mask>0
+        mask=hand_observation.get('mask')
+        if mask is None or mask.shape!=region.shape or not np.any(region):
+            raise RuntimeError('SURFACE UNVERIFIED - hand observation coordinates unavailable')
+        if float(mask[region].mean())>obstruction_limit:
+            raise RuntimeError('SURFACE OBSTRUCTED - hand geometry overlaps the evidence region')
+        return dict(state='NO_OVERLAP_OBSERVED' if hand_observation.get('hands') else 'NO_HAND_OBSERVED',
+                    verified_clear=False)
+    # Legacy still-photo experiments retain their original colour heuristic.
+    # Production initialization explicitly requires timestamped landmarks.
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     region = stone_mask > 0
     skin = (hsv[:, :, 0] <= 14) & (hsv[:, :, 1] >= 110) & (hsv[:, :, 2] > 60)

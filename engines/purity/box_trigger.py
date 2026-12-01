@@ -156,6 +156,7 @@ class BoxRecordingTrigger:
         self.preview = None
         self.pickup = None
         self.pickup_sequence = 0
+        self.gap_uncertainty = False
         self.resting = {}
 
     def close(self):
@@ -165,6 +166,7 @@ class BoxRecordingTrigger:
 
     def prepare(self, key):
         if key != self.key:
+            self.gap_uncertainty=False
             if self.last_ts is not None:
                 self.close()
             if self.key is None or key[0] != self.key[0]:
@@ -273,7 +275,14 @@ class BoxRecordingTrigger:
         if home_box is None:
             return None
         previous, self.last_ts = self.last_ts, ts
-        if previous is not None and ts - previous > MAX_SAMPLE_GAP:
+        if 'grip_gap_seconds' in settings and previous is not None and ts<=previous:
+            self.last_ts=previous
+            self.preview['state']='Repeated or out-of-order hand observation ignored'
+            return None
+        sparse = (previous is not None and MAX_SAMPLE_GAP<ts-previous<=settings.get('grip_gap_seconds',MAX_SAMPLE_GAP)
+                  and settings.get('recording_continuous',False))
+        if sparse:self.gap_uncertainty=True
+        if previous is not None and ts - previous > MAX_SAMPLE_GAP and not sparse:
             self.hold = None
             self.grips.clear()
             self.latched = None
@@ -422,10 +431,18 @@ class BoxRecordingTrigger:
             others = [track for track in candidates if track['id'] != self.pickup['jewel_id']]
             if others:
                 candidates = others
+        if self.pickup is not None and not self.pickup['ownership_candidates'] and held:
+            self.preview['state']='Anonymous possible activity recording; identity remains unknown'
+            return None
         ids = tuple(sorted(track['id'] for track in candidates))
         cue = None
         if held and ids:
             cue = ('FIXED_BOX_PINCH', ids)
+        elif (held and settings.get('allow_provisional_without_identity') and not tracks
+              and any(inside(det.c) and getattr(det,'mask',None) is not None and np.any(det.mask) for det in dets)):
+            # Preserve a grip with actual jewellery pixels during initial batch
+            # setup. Neither a hand alone nor a guessed replacement ID qualifies.
+            cue = ('FIXED_BOX_POSSIBLE_ACTIVITY', ())
         elif (settings['gold_fallback'] and (self.hand_error is not None or ts-self.last_hand_near > 1.0)
               and len(candidates) == 1):
             track = candidates[0]
@@ -439,6 +456,7 @@ class BoxRecordingTrigger:
         if cue is None:
             self.hold = None
             self.latched = None
+            self.gap_uncertainty=False
             return None
         if self.pickup is not None:
             original = set(self.pickup['candidate_ids'])
@@ -454,7 +472,7 @@ class BoxRecordingTrigger:
         self.preview['hold_seconds'] = min(HOLD_S, max(0., ts-self.hold[1]))
         hand_certain = held and all(len(labels) == 1 and labels == held_labels for _, labels in self.grips)
         named = (len(ids) == 1 and ids[0] in confirmed_ids
-                 and (cue[0] == 'FIXED_BOX_GOLD' or hand_certain))
+                 and (cue[0] == 'FIXED_BOX_GOLD' or hand_certain) and not self.gap_uncertainty)
         if self.latched == cue:
             self.preview.update(hold_seconds=HOLD_S, state='Pickup trigger already recorded')
             return None
@@ -476,4 +494,6 @@ class BoxRecordingTrigger:
                     ownership_candidates=list(self.pickup['ownership_candidates']),
                     candidate_ids=list(ids), timestamp=self.hold[1], confirmed_at=ts, box=list(box),
                     hand_selection=settings.get('hand', 'Any'), trigger_hands=list(held_labels),
-                    provisional=not named, hand_model_error=self.hand_error)
+                    provisional=not named, hand_model_error=self.hand_error,
+                    localization_provisional=settings.get('localization_provisional',False),
+                    temporal_verification='SPARSE_OBSERVATIONS' if self.gap_uncertainty else 'EXISTING_GRIP_WINDOW')

@@ -11,8 +11,27 @@ import numpy as np
 from engines.purity.acid_freshness import normalized
 
 
+def obstruction_mask(hands, shape, padding_ratio=.08):
+    """Approximate palm and finger support, never a skin-colour test."""
+    mask = np.zeros(shape[:2], np.uint8)
+    for hand in hands:
+        points = np.asarray(hand.points, np.float32)
+        if points.shape != (21, 2) or not np.isfinite(points).all():
+            raise ValueError('Invalid hand-landmark result')
+        scale = max(1., float(np.linalg.norm(points[0]-points[9])), float(np.linalg.norm(points[5]-points[17])))
+        radius = max(1, round(scale*(.04+padding_ratio)))
+        pixels = np.rint(points).astype(np.int32)
+        cv2.fillConvexPoly(mask, cv2.convexHull(pixels[[0,1,2,5,9,13,17]]), 255)
+        for finger in ((0,1,2,3,4),(0,5,6,7,8),(0,9,10,11,12),(0,13,14,15,16),(0,17,18,19,20)):
+            for a,b in zip(finger,finger[1:]):cv2.line(mask, tuple(pixels[a]), tuple(pixels[b]), 255, radius*2+1)
+        if padding_ratio>0:
+            padding=max(1,round(scale*padding_ratio))
+            mask=cv2.dilate(mask,cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*padding+1,2*padding+1)))
+    return mask
+
+
 class BaselineHandChecks:
-    def __init__(self, factory=None):
+    def __init__(self, factory=None, padding_ratio=.08):
         self.factory = factory or self._factory
         self.model = None
         self.error = None
@@ -21,6 +40,9 @@ class BaselineHandChecks:
         )
         self.slots = threading.BoundedSemaphore(2)
         self.closed = False
+        self.padding_ratio = padding_ratio
+        self.reference_observer = None
+        self.last_reference_timestamp = -float('inf')
 
     @staticmethod
     def _factory():
@@ -56,22 +78,23 @@ class BaselineHandChecks:
             if self.model is None:
                 self.model = self.factory()
             hands = self.model.detect(frame)
-            mask = np.zeros(frame.shape[:2], np.uint8)
-            for hand in hands:
-                points = np.asarray(hand.points, np.float32)
-                if points.shape != (21, 2) or not np.isfinite(points).all():
-                    raise ValueError("Invalid hand-landmark result")
-                # A conservative palm/finger hull, not skin-colour segmentation.
-                cv2.fillConvexPoly(
-                    mask, cv2.convexHull(np.rint(points).astype(np.int32)), 255
-                )
-            return dict(
+            mask = obstruction_mask(hands, frame.shape, self.padding_ratio)
+            result = dict(
                 status="OBSERVED" if hands else "NO_HAND_OBSERVED",
                 timestamp=timestamp,
                 hands=len(hands),
+                landmarks=[np.asarray(hand.points, np.float32).tolist() for hand in hands],
                 mask=normalized(cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR), quad)[:, :, 0]
                 > 0,
             )
+            if self.reference_observer is not None and timestamp>self.last_reference_timestamp:
+                self.last_reference_timestamp=timestamp
+                reference=self.reference_observer
+                reference.detect(frame)
+                if reference.reference is None:reference.freeze()
+                result['camera_alignment']=reference.alignment(frame.shape)
+                if result['camera_alignment'] is not None and result['camera_alignment']['state']=='CAMERA_MOVED':reference.freeze()
+            return result
         except Exception as exc:
             self.error = str(exc)
             return dict(status="UNAVAILABLE", timestamp=timestamp, error=self.error)

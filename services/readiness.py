@@ -21,11 +21,13 @@ class ReadinessGate:
         self.last = None
         self.ever_ready = False
 
-    def update(self, operational, monitoring, reasons=()):
+    def update(self, operational, monitoring, reasons=(), degraded_operational=False):
         if operational:
             status = "READY"
         elif monitoring and (
-            self.ever_ready or self.clock() - self.started >= self.timeout
+            degraded_operational
+            or self.ever_ready
+            or self.clock() - self.started >= self.timeout
         ):
             status = "DEGRADED"
         elif self.last and self.last["status"] in ("READY", "DEGRADED"):
@@ -44,7 +46,11 @@ class ReadinessGate:
             value["reasons"].append(
                 "operational_readiness_lost"
                 if self.ever_ready
-                else "initialization_timeout"
+                else (
+                    "recording_operational_visual_setup_pending"
+                    if degraded_operational
+                    else "initialization_timeout"
+                )
             )
         if operational:
             self.ever_ready = True
@@ -62,6 +68,28 @@ def pledge_facts(worker, engine, fresh_age, now=None):
     tracker = worker if engine == "purity" else getattr(worker, "tracker", None)
     with getattr(tracker, "lock", None) or nullcontext():
         return _pledge_facts(worker, engine, fresh_age, now)
+
+
+def surveillance_operational(worker, fresh_age, now=None):
+    """Actual acquired, processed and written frames; never just a camera connection."""
+    now = time.time() if now is None else now
+    monitor = getattr(worker, "continuous_monitor", None)
+    journal = getattr(monitor, "journal", None)
+    grabber = getattr(worker, "grabber", None)
+    timestamps = (
+        getattr(grabber, "ts", None),
+        getattr(worker, "last_processed_at", None),
+        getattr(monitor, "last_ts", None),
+        getattr(journal, "last_persisted_at", None),
+    )
+    return bool(
+        getattr(monitor, "geometry_manager", None) is not None
+        and getattr(grabber, "connected", False)
+        and getattr(grabber, "frame", None) is not None
+        and not getattr(journal, "closed", True)
+        and getattr(worker, "model", None) is not None
+        and all(ts is not None and 0 <= now - ts <= fresh_age for ts in timestamps)
+    )
 
 
 def _pledge_facts(worker, engine, fresh_age, now=None):
@@ -129,6 +157,12 @@ def _pledge_facts(worker, engine, fresh_age, now=None):
             if not condition:
                 reasons.append(reason)
         components = stone_ok and tests_ok and hand_ok
+        if monitor is not None and hasattr(monitor, "journal"):
+            recording_ok = surveillance_operational(worker, fresh_age, now)
+            monitoring = recording_ok
+            components = components and recording_ok
+            if not recording_ok:
+                reasons.append("recorder_or_processing_not_operational")
     else:
         monitoring = fresh and getattr(worker, "flow", None) is not None
         components = True
