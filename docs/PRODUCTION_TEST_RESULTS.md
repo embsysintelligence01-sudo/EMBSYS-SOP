@@ -29,10 +29,10 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 | operational-readiness | PASSED | 0.62 | Ran 10 tests in 0.526s; OK · outputs/production-validation/operational-readiness.log |
 | headless-handoff | PASSED | 2.27 | Ran 4 tests in 0.069s; OK · outputs/production-validation/headless-handoff.log |
 | reset-replay | PASSED | 27.89 |  · outputs/production-validation/reset-replay.log |
-| publication-jobs | PASSED | 5.78 | Ran 16 tests in 5.547s; OK · outputs/production-validation/publication-jobs.log |
-| stone-initialization-controls | PASSED | 5.78 |  · outputs/production-validation/stone-initialization-controls.log |
 | controller-api | PASSED | 4.83 | Ran 23 tests in 4.216s; OK · outputs/production-validation/controller-api.log |
 | purity-diagnostics | PASSED | 2.22 | Ran 3 tests in 0.107s; OK · outputs/production-validation/purity-diagnostics.log |
-| purity-regression | PASSED | 160.4 | Ran 556 tests in 157.843s; OK · outputs/production-validation/purity-regression.log |
-| source-model-integrity | PASSED | 8.09 |  · outputs/production-validation/source-model-integrity.log |
-| linked-replay | PASSED | 26.49 |  · outputs/production-validation/linked-replay.log |
+| publication-jobs | PASSED | 6.78 | Ran 16 tests in 6.543s; OK · outputs/production-validation/publication-jobs.log |
+| stone-initialization-controls | PASSED | 5.68 |  · outputs/production-validation/stone-initialization-controls.log |
+| purity-regression | PASSED | 164.82 | Ran 563 tests in 162.208s; OK · outputs/production-validation/purity-regression.log |
+| source-model-integrity | PASSED | 6.23 |  · outputs/production-validation/source-model-integrity.log |
+| linked-replay | PASSED | 25.89 |  · outputs/production-validation/linked-replay.log |

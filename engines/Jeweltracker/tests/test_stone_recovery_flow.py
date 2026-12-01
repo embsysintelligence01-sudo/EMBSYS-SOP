@@ -127,7 +127,7 @@ class IndependentFlowTests(unittest.TestCase):
             np.testing.assert_array_equal(baseline,a['fresh_gate'].baseline)
             self.assertEqual(1,len(a['baseline_history']))
 
-    def test_preplacement_model_hit_does_not_poison_placement_baseline(self):
+    def test_unknown_preplacement_hit_cannot_use_a_later_frame_as_baseline(self):
         with monitor_case() as (m,events):
             m.step(snap(100,held=1));a=m.active
             a['prebaseline_acid_checks']=[dict(timestamp=100.05,detections=[DETECTION])]
@@ -135,9 +135,10 @@ class IndependentFlowTests(unittest.TestCase):
             image=scene(acid=True)
             m._acid_observation(100.3,a['id'],[DETECTION],(image,QUAD,True,True,False))
             m._verify_application(a,image,QUAD,100.34,True,True)
-            self.assertEqual(100.3,a['acid_onset'])
-            self.assertFalse(any(e.get('reason')=='BASELINE_CAPTURED_AFTER_FIRST_CANDIDATE'
-                                 for e in a.get('acid_candidate_events',[])))
+            self.assertIsNone(a['acid_onset'])
+            self.assertIsNone(a['baseline_at'])
+            self.assertTrue(any(e.get('reason')=='AT_OR_AFTER_ACID_CANDIDATE'
+                                for e in a.get('baseline_rejections',[])))
 
     def test_stale_jewel_detection_cannot_start_placement_baseline(self):
         with monitor_case() as (m,events):

@@ -63,8 +63,8 @@
     },
     "engines/purity/workflow.py": {
       "before": "542de320fc0d7146b1a4e32ff2949884724bc4ff199497b1c59bd7cc3e8476c0",
-      "after": "662fa798d6e3847a03f7afd79c02c0fc0f317806e177dd1f7250154425a508c3",
-      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison. Follow-up: convert subpixel geometry to integers only when rendering OpenCV overlays; copy bounds before placement padding so visualization cannot mutate persistent geometry."
+      "after": "4d8e1e03809aaf0bc3f25b59654ac3cf824ddf428a9f6bed576729ba429d7b2c",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison. Follow-up: convert subpixel geometry to integers only when rendering OpenCV overlays; copy bounds before placement padding so visualization cannot mutate persistent geometry. User-authorized post-rubbing baseline flow: retain first post-contact comparison regardless of hand visibility, exclude observed rubbing hits from baseline cutoff, prohibit post-candidate initial/replacement baselines and recover missing comparisons from recorded pre-acid frames. Preserve patch verification, classifier inputs and report layouts."
     },
     "engines/purity/acid_application.py": {
       "before": "4104e6c97fa17d581698de2dfc9dd2f51ef151385cb00ac9ae29c874bd0dcca9",
@@ -90,6 +90,11 @@
       "before": "e2b3294cc5e0b10fd05db8dc1a3154baaefeb7a36cd0597509c40cf6d7e3bc91",
       "after": "eac234eb474f08b97e36ed130dcddb21953232928b4b97e201e1d82abc9e757f",
       "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison."
+    },
+    "engines/Jeweltracker/tests/test_stone_recovery_flow.py": {
+      "before": "acfd7d6536563e122e0ceae578bd049ca2a69cc2c9aa01564e3ae586f111390f",
+      "after": "2e2d291a3332bbe58e24ed4ff7572c3fe25e87ab65746c5e21356e86a8c703e2",
+      "reason": "Regression for user-authorized baseline flow: an unconfirmed pre-placement acid hit cannot justify using a later frame as a pre-acid baseline."
     }
   },
   "preserved_environment": "Windows experiment environment relocated intact to runtime/preserved-windows-environment; original path is a compatibility link",
