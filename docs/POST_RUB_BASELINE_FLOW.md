@@ -57,7 +57,7 @@ reruns. No models, classifier preprocessing, classification thresholds, tracking
 report templates or session handoff rules are changed. Physical bench acceptance
 for the revised timing remains pending.
 
-Final software validation: **563 purity regression tests passed**; the focused
+Initial post-rubbing software validation: **563 purity regression tests passed**; the focused
 baseline/landmark/geometry run passed **44 tests**, and the final baseline rerun
 passed **12 tests**. Source/model integrity, linked workflow replay, stone
 initialization controls and the background publication suite passed. Python
@@ -75,3 +75,38 @@ Reopen an independent Jewel Guard application to load the change. Controller-man
 activities load it in their next engine process; do not interrupt an active recording
 just to reload code. The developer comparison preview is provisional until its
 local verification succeeds; LCD instructions remain operational only.
+
+## Follow-up: unconfirmed contact and baseline replacement loop
+
+The next physical attempt exposed an uncovered path: observed gold contact was
+available while live rubbing remained unconfirmed. That attempt entered the older
+comparison path, and mask/visibility callbacks alternated between an earlier mask
+frame and progressively later comparison frames 313 times. The final selected
+comparison already contained the patch later detected as acid. The local hand check
+passed, but the verifier correctly rejected the unchanged patch and no classifier
+result was produced.
+
+Provisional capture now needs observed contact followed by the existing contact
+gap, without requiring confirmed rubbing or a confirmed mark mask. This does not
+promote rubbing verification. Candidate buffering also begins with that observed
+contact. Every production baseline path now acquires the same lock, including the
+older post-rub, placement and mask-source paths. Neither earlier mask callbacks nor
+later whole-stone visibility callbacks may reset it. Only a successful existing
+application-verification result may adopt a recovered pre-candidate comparison.
+Repeated adoption of the same pixels/timestamp is idempotent, while refreshed hand
+observations from verified recovery are retained.
+
+The regression reproduces 313 attempted mask/visibility replacements and retains
+one baseline. It also tests unconfirmed-contact capture, unchanged rubbing status,
+permitted verified recovery, duplicate recovery and rejection of post-candidate
+recovery. A diagnostic on the actual retained video measured 55.3% changed patch
+pixels against the early post-contact frame, versus 0% against the late selected
+frame, using the same retained geometry and existing pixel-change calculation.
+That supports the baseline-contamination diagnosis; it is not a full application,
+hand-visibility, classifier or physical-acceptance test. Raw footage and diagnostic
+outputs remain outside Git. Historical session evidence is not rewritten.
+
+The follow-up full purity regression passed **566 tests**. The focused run passed
+**76 tests**, with **24 baseline/landmark tests** rerun after the final recovery
+metadata check. Compilation and whitespace checks passed. Physical testing of the
+new lock behavior remains pending; replay/diagnostic checks do not replace it.

@@ -949,7 +949,7 @@ class ContinuousMonitor(threading.Thread):
         if contact_end is not None and ts<=contact_end:
             return  # A rubbing frame is not an after-rubbing comparison.
         if (a.get('post_rub_baseline_locked') and a.get('baseline_at') is not None
-                and ts>=a['baseline_at'] and source in ('JEWEL_PLACED_IN_TEST_BED','VERIFIED_RUBBED_MASK_FRAME')):
+                and source in ('JEWEL_PLACED_IN_TEST_BED','VERIFIED_RUBBED_MASK_FRAME')):
             return  # Late callbacks must not discard the earliest comparison.
         quad = self.pose.quad if quad is None else quad
         a['baseline_source']=source
@@ -961,7 +961,7 @@ class ContinuousMonitor(threading.Thread):
                 (source=='VERIFIED_RUBBED_MASK_FRAME' and ts<surface_ready_at(a))):a['surface_ready_at']=ts
         self._close_contact(a, ts, 'BASELINE_STARTED')
         a['baseline_at'] = ts
-        if source in ('POST_RUB_CONTACT_END','RECORDED_POST_RUB_FRAME'):
+        if self.geometry_manager is not None or source in ('POST_RUB_CONTACT_END','RECORDED_POST_RUB_FRAME'):
             a['post_rub_baseline_locked']=True
         self._request_baseline_hands(a, frame, quad, ts)
         a['mask_decision_at']=a.get('mask_decision_at') or ts
@@ -1037,10 +1037,15 @@ class ContinuousMonitor(threading.Thread):
     def _adopt_recovered_baseline(self,a,best):
         baseline=best.get('recovered_baseline')
         if baseline is None:return
+        if a.get('post_rub_baseline_locked') and not best.get('application_verification'):
+            return  # Clearer-looking frames alone cannot establish pre-acid pixels.
         ts=best['recovered_baseline_timestamp']
+        cutoff=self._first_acid_candidate(a)
+        if cutoff is not None and ts>=cutoff:return
+        a.setdefault('baseline_hand_samples', {}).update(best.get('baseline_hand_samples', {}))
+        if a.get('baseline_at')==ts and np.array_equal(a['fresh_gate'].baseline,baseline):return
         a['fresh_gate'].baseline=baseline.copy()
         a['baseline_at']=ts
-        a.setdefault('baseline_hand_samples', {}).update(best.get('baseline_hand_samples', {}))
         a['baseline_source']='RECORDED_PRE_ACID_FRAME'
         a.setdefault('baseline_history',[]).append(dict(timestamp=ts,source=a['baseline_source']))
         a['baseline_start_image']=self._picture(a['directory'],'recovered_baseline',baseline)
@@ -1900,7 +1905,7 @@ class ContinuousMonitor(threading.Thread):
                 a.setdefault('reaction_poses', []).append((ts, local_quad.copy()))
                 if self.pose.geometry_ts != ts:
                     a['stone_coordinate_mode'] = 'ESTABLISHED_COORDINATES_STATIONARY_BED'
-            if geometry_known and (a['live_rub'] or a.get('baseline_at') is not None):
+            if geometry_known and (a['live_rub'] or a.get('baseline_at') is not None or a.get('post_rub_contact_at') is not None):
                 self._buffer_baseline(a, frame, local_quad, ts)
                 if any(item['timestamp'] == ts for item in a.get('baseline_candidates', [])):
                     self._request_baseline_hands(a, frame, local_quad, ts)
@@ -1932,7 +1937,6 @@ class ContinuousMonitor(threading.Thread):
             self._contact(a,snap.get('contact'),owner_on_bed=returned)
             if (self.geometry_manager is not None and contact_armed and geometry_known
                     and a.get('post_rub_contact_at') is not None
-                    and (a['live_rub'] or a.get('mask') is not None)
                     and ts-a['post_rub_contact_at']>=.3 and a.get('baseline_at') is None
                     and a['acid_onset'] is None):
                 a.setdefault('post_rub_at',ts)

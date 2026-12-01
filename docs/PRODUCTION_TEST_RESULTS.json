@@ -189,13 +189,6 @@
     "log": "outputs/production-validation/purity-diagnostics.log"
   },
   {
-    "check": "publication-jobs",
-    "status": "PASSED",
-    "seconds": 6.78,
-    "summary": "Ran 16 tests in 6.543s; OK",
-    "log": "outputs/production-validation/publication-jobs.log"
-  },
-  {
     "check": "stone-initialization-controls",
     "status": "PASSED",
     "seconds": 5.68,
@@ -205,22 +198,29 @@
   {
     "check": "purity-regression",
     "status": "PASSED",
-    "seconds": 164.82,
-    "summary": "Ran 563 tests in 162.208s; OK",
+    "seconds": 179.91,
+    "summary": "Ran 566 tests in 177.084s; OK",
     "log": "outputs/production-validation/purity-regression.log"
   },
   {
     "check": "source-model-integrity",
     "status": "PASSED",
-    "seconds": 6.23,
+    "seconds": 8.59,
     "summary": "",
     "log": "outputs/production-validation/source-model-integrity.log"
   },
   {
     "check": "linked-replay",
     "status": "PASSED",
-    "seconds": 25.89,
+    "seconds": 26.49,
     "summary": "",
     "log": "outputs/production-validation/linked-replay.log"
+  },
+  {
+    "check": "publication-jobs",
+    "status": "PASSED",
+    "seconds": 6.74,
+    "summary": "Ran 16 tests in 6.532s; OK",
+    "log": "outputs/production-validation/publication-jobs.log"
   }
 ]

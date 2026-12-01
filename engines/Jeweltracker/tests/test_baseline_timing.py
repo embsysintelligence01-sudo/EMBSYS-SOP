@@ -12,6 +12,64 @@ from test_landmark_baseline import FakeHands, completed
 
 
 class BaselineTimingTests(unittest.TestCase):
+    def test_unconfirmed_contact_captures_without_waiting_for_rub_verification(self):
+        with monitor_case() as (monitor,events):
+            monitor.enable_geometry_manager()
+            monitor.step(snap(98.5))
+            for ts in (99,99.2,99.4):
+                monitor.geometry_manager.observe(dict(timestamp=ts,bbox=(80,60,220,200),
+                    confidence=.9,quad=QUAD,polygon=QUAD),ts,scene().shape,
+                    alignment_revision=monitor.geometry_alignment_revision)
+            monitor.step(snap(100,held=1))
+            a=monitor.active
+            monitor._contact(a,contact(100.1,confirmed=False))
+            monitor.step(snap(100.45,held=1))
+            self.assertEqual(100.45,a['baseline_at'])
+            self.assertEqual('POST_RUB_CONTACT_END',a['baseline_source'])
+            self.assertTrue(a['post_rub_baseline_locked'])
+            self.assertFalse(a['live_rub'])
+            self.assertEqual('UNCONFIRMED',a['rubbing_status'])
+            self.assertIsNone(a['mask'])
+            self.assertIsNone(a['acid_onset'])
+
+    def test_production_fallback_cannot_oscillate_between_mask_and_clear_frames(self):
+        with monitor_case() as (monitor,events):
+            monitor.step(snap(100,held=1))
+            monitor.enable_geometry_manager()
+            a=monitor.active
+            a['post_rub_contact_at']=100.054
+            monitor._baseline(a,scene(),100.790,QUAD,source='POST_RUB_COMPARISON')
+            before=a['fresh_gate'].baseline.copy()
+            for i in range(313):
+                monitor._baseline(a,scene(mark=True),100.213,QUAD,source='VERIFIED_RUBBED_MASK_FRAME',replace=True)
+                monitor._adopt_recovered_baseline(a,dict(recovered_baseline=normalized(scene(acid=True),QUAD),
+                    recovered_baseline_timestamp=100.862+i*.05))
+            self.assertEqual(100.790,a['baseline_at'])
+            self.assertEqual(1,len(a['baseline_history']))
+            np.testing.assert_array_equal(before,a['fresh_gate'].baseline)
+            self.assertFalse(a['live_rub'])
+
+    def test_verified_patch_recovery_remains_allowed_and_idempotent(self):
+        with monitor_case() as (monitor,events):
+            monitor.step(snap(100,held=1))
+            monitor.enable_geometry_manager()
+            a=monitor.active
+            a['post_rub_contact_at']=100.1
+            monitor._baseline(a,scene(),100.45,QUAD,source='POST_RUB_COMPARISON')
+            a['acid_candidate_events']=[dict(candidate_at=102)]
+            best=dict(recovered_baseline=normalized(scene(mark=True),QUAD),
+                recovered_baseline_timestamp=100.6,application_verification='DETECTOR_AND_VISIBLE_PERSISTENT_PATCH')
+            monitor._adopt_recovered_baseline(a,best)
+            refreshed=completed(dict(status='NO_HAND_OBSERVED',mask=np.zeros((256,256),bool)))
+            best['baseline_hand_samples']={100.6:refreshed}
+            monitor._adopt_recovered_baseline(a,best)
+            self.assertEqual(100.6,a['baseline_at'])
+            self.assertEqual(2,len(a['baseline_history']))
+            self.assertIs(refreshed,a['baseline_hand_samples'][100.6])
+            best['recovered_baseline_timestamp']=102.5
+            monitor._adopt_recovered_baseline(a,best)
+            self.assertEqual(100.6,a['baseline_at'])
+
     def test_missing_baseline_recovers_actual_post_rub_recording(self):
         checks=BaselineHandChecks(lambda:FakeHands())
         self.addCleanup(checks.close)
