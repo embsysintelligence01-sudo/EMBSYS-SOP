@@ -225,13 +225,6 @@ camera discontinuity and classification without a baseline. Linked workflow, RES
 readiness and report-publication replays preserve existing identities and evidence.
 Physical bench acceptance remains pending.
 
-The final full purity regression passed **554 tests**, including **21 new stone
-initialization tests**. Operational readiness passed **10 tests**; source/model
-integrity, linked handoff, RESET and background report-publication validation also
-passed. The final focused rerun of the 21 stone tests and 10 readiness tests passed,
-and modified Python modules compiled successfully. The acceptance manifest records
-software integration only; it does not grant physical bench acceptance.
-
 ## Run and validate
 
 Existing launch commands remain unchanged. Use the installed controller, or launch
