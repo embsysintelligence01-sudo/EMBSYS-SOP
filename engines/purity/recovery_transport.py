@@ -183,8 +183,7 @@ def recover(monitor, attempt, contact):
                 application_candidate_at=onset, application_verified_at=recovered_acid['verified_at'],
                 application_timing_status='RECORDED_FIRST_CLEAR_PATCH_ONSET',
                 application_verification='RECORDED_NEW_PERSISTENT_PATCH_WITH_'+recovered_acid['source'],
-                clear_patch_frames=recovered_acid['clear_frames'], baseline_at=recovered_acid['baseline_timestamp'],
-                return_frame=frame)
+                clear_patch_frames=recovered_acid['clear_frames'])
             # This source region has passed the same application verifier as the
             # live path. Existing pad_bbox(.45) and temporal preprocessing own all
             # subsequent classification; EdgeSAM padding never enters that path.
@@ -199,4 +198,5 @@ def recover(monitor, attempt, contact):
         area.source_quad = np.float32(recovered_acid['verified_quad'])
         area.samples = recovered_acid['clear_frames']
         attempt['acid_area'] = area
+        monitor._handoff_recorded_baseline(attempt,recovered_acid)
     atomic_json(directory/'backup_status.json', response)

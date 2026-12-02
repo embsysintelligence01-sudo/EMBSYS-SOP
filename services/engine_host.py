@@ -13,7 +13,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from app.config import JEWEL, PACKET, RELEASING
-from services.ownership import CameraOwnership
+from services.ownership import CameraOwnership, RecordedSourceOwnership
 from services.evidence import publish
 
 
@@ -34,7 +34,8 @@ def main():
     application = QtCore.QCoreApplication([])
     messages = queue.Queue(maxsize=32)
     write_lock = threading.Lock()
-    camera = CameraOwnership()
+    replay=os.environ.get('EMBSYS_REPLAY_SOURCE')
+    camera = RecordedSourceOwnership(replay) if replay else CameraOwnership()
 
     class Host(QtCore.QObject):
         def __init__(self):

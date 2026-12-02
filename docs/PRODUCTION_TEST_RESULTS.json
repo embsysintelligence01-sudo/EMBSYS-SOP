@@ -182,52 +182,59 @@
     "log": "outputs/production-validation/controller-api.log"
   },
   {
-    "check": "publication-jobs",
+    "check": "reset-replay",
     "status": "PASSED",
-    "seconds": 7.04,
-    "summary": "Ran 16 tests in 6.743s; OK",
-    "log": "outputs/production-validation/publication-jobs.log"
+    "seconds": 26.81,
+    "summary": "",
+    "log": "outputs/production-validation/reset-replay.log"
+  },
+  {
+    "check": "recorded-source-ownership",
+    "status": "PASSED",
+    "seconds": 0.12,
+    "summary": "Ran 2 tests in 0.002s; OK",
+    "log": "outputs/production-validation/recorded-source-ownership.log"
   },
   {
     "check": "purity-diagnostics",
     "status": "PASSED",
-    "seconds": 2.58,
-    "summary": "Ran 3 tests in 0.201s; OK",
+    "seconds": 3.23,
+    "summary": "Ran 4 tests in 0.290s; OK",
     "log": "outputs/production-validation/purity-diagnostics.log"
   },
   {
     "check": "purity-regression",
     "status": "PASSED",
-    "seconds": 172.18,
-    "summary": "Ran 596 tests in 169.461s; OK",
+    "seconds": 247.85,
+    "summary": "Ran 607 tests in 245.281s; OK",
     "log": "outputs/production-validation/purity-regression.log"
   },
   {
     "check": "recording-activity-lifecycle",
     "status": "PASSED",
-    "seconds": 4.17,
-    "summary": "Ran 53 tests in 1.888s; OK",
+    "seconds": 4.08,
+    "summary": "Ran 62 tests in 1.880s; OK",
     "log": "outputs/production-validation/recording-activity-lifecycle.log"
   },
   {
     "check": "source-model-integrity",
     "status": "PASSED",
-    "seconds": 8.29,
+    "seconds": 8.34,
     "summary": "",
     "log": "outputs/production-validation/source-model-integrity.log"
   },
   {
     "check": "linked-replay",
     "status": "PASSED",
-    "seconds": 26.55,
+    "seconds": 26.15,
     "summary": "",
     "log": "outputs/production-validation/linked-replay.log"
   },
   {
-    "check": "reset-replay",
+    "check": "publication-jobs",
     "status": "PASSED",
-    "seconds": 26.81,
-    "summary": "",
-    "log": "outputs/production-validation/reset-replay.log"
+    "seconds": 6.84,
+    "summary": "Ran 16 tests in 6.510s; OK",
+    "log": "outputs/production-validation/publication-jobs.log"
   }
 ]

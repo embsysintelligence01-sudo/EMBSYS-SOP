@@ -52,3 +52,13 @@ class CameraOwnership(ExclusiveLock):
             self.release()
             raise RuntimeError("Camera is open outside the managed controller")
         return self
+
+
+class RecordedSourceOwnership(ExclusiveLock):
+    """A validated regular replay file owns no live camera resource."""
+    def __init__(self,source):
+        path=Path(source).resolve(strict=True)
+        if not path.is_file() or path.is_relative_to('/dev'):
+            raise ValueError('Recorded replay requires an existing regular file')
+        token=hashlib.sha256((str(ROOT)+'\0'+str(path)).encode()).hexdigest()[:16]
+        super().__init__(Path(tempfile.gettempdir())/f'embsys-replay-{os.getuid()}-{token}.lock')

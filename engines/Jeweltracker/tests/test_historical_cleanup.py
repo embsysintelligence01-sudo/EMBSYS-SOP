@@ -12,6 +12,12 @@ from historical_cleanup import scan_session,migrate,per_test_sizes,main
 from compact_evidence import encode_compact
 
 class HistoricalCleanupTests(unittest.TestCase):
+    def setUp(self):
+        # Fixtures live only in temporary directories. A real operator's
+        # unrelated camera process must not prevent corruption-path unit tests.
+        probe=patch('historical_cleanup.active_legacy_session',return_value=False)
+        probe.start();self.addCleanup(probe.stop)
+
     def fixture(self,root,**kw):return fixtures.EvidenceRetentionTests().fixture(root,**kw)
 
     def test_dry_run_scans_all_legacy_directories_without_mutation(self):

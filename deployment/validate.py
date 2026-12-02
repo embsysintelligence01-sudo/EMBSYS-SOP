@@ -20,6 +20,13 @@ def main():
     logs.mkdir(exist_ok=True)
     checks = [
         (
+            "recorded-source-ownership",
+            "controller",
+            ROOT,
+            ["-m","unittest","discover","-s","tests","-p","test_replay_ownership.py"],
+            [ROOT],
+        ),
+        (
             "stone-initialization-controls",
             "purity",
             ROOT,
@@ -147,7 +154,7 @@ def main():
             "recording-activity-lifecycle",
             "purity",
             ROOT,
-            ["-m", "unittest", "test_activity_lifecycle", "test_pickup_episode_recovery", "test_baseline_timing",
+            ["-m", "unittest", "test_activity_lifecycle", "test_pickup_episode_recovery", "test_acid_baseline_handoff", "test_baseline_timing",
              "test_rub_completion", "test_contact_gate"],
             [JEWEL / "tests", JEWEL, PACKET, ROOT],
         ),

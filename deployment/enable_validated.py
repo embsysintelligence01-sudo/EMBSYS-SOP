@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT))
 from services.source_integrity import verify_sources
 
 REQUIRED = {
+    "recorded-source-ownership",
     "stone-initialization-controls",
     "operational-readiness",
     "readiness-linked",

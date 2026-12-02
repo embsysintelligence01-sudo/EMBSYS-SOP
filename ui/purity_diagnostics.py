@@ -203,8 +203,7 @@ class PurityView:
                     )
                 )
                 w.acid_instruction.setText(
-                    "No acid result generated. "
-                    + record["close_reason"]
+                    self.tracker.material_result_text(record,self.tracker.prediction_text)
                     + ". Audit evidence saved."
                 )
 

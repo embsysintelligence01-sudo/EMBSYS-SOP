@@ -28,6 +28,23 @@ APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
 class PurityDiagnosticsTests(unittest.TestCase):
+    def test_detected_acid_without_baseline_has_matching_table_and_viewer_wording(self):
+        window=tracker.MainWindow(auto_connect=False)
+        window.rub_timer.stop();window.preview_timer.stop();window.packet_stage.timer.stop()
+        try:
+            record=dict(jewel_id=3,cycle_id='baseline-missing',acid_onset=104,prediction=None,
+                capture_complete=True,close_reason='INACTIVITY_TIMEOUT',record_path='/test/manifest.json',
+                classification_blockers=['BASELINE_IMAGE_UNAVAILABLE'])
+            window.show_table([[3,None,True,None,True,False,record,False,None]])
+            self.assertEqual('DETECTED',window.table.item(0,4).text())
+            self.assertIn('Baseline not validated',window.table.item(0,5).text())
+            view=PurityView(window,tracker);view.event(dict(kind='result',record=record))
+            self.assertIn('Acid detected',window.acid_instruction.text())
+            self.assertIn('gold/non-gold classification unavailable',window.acid_instruction.text())
+            self.assertIn('Baseline not validated',window.acid_instruction.text())
+            self.assertIsNone(window.worker)
+        finally:window.close()
+
     def test_worker_snapshot_to_existing_ui_with_images_and_no_camera(self):
         image = np.full((800, 1000, 3), (20, 80, 170), np.uint8)
         diagnostic = PurityDiagnostics()

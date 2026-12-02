@@ -110,6 +110,10 @@ class PurityDiagnostics:
                 k: plain(record.get(k))
                 for k in (
                     "prediction",
+                    "classification_status",
+                    "classification_blockers",
+                    "baseline_hand_check",
+                    "possible_acid_first_at",
                     "jewel_id",
                     "cycle_id",
                     "capture_complete",

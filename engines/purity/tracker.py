@@ -87,6 +87,7 @@ from rub_preparation import RubPhotoModels, RubCycle, StoneCleanup, draw_acid_ro
 from auto_testing import StoneSettling
 from continuous_testing import ContinuousMonitor, draw_workflow, PHASE_TITLES, recording_assignment
 from session_evidence import prediction_text
+from engines.purity.result_status import material_result_text
 from linux_camera_controls import LINUX_AF_DEFAULT, apply_linux_antiflicker
 
 # OpenCV's Linux wheel sets paths to its own Qt plugins during import. The
@@ -1015,7 +1016,7 @@ class Worker(QtCore.QThread):
                     if record.get('acid_image'):
                         tr.acid_crop = cv2.imread(record['acid_image'])
                 self.event.emit(('J'+str(record['jewel_id']) if record['jewel_id'] is not None else 'Unassigned jewel')
-                                + ': '+prediction_text(record.get('prediction'))+'. Evidence saved to PDF.'
+                                + ': '+material_result_text(record,prediction_text).replace('\n','; ')+'. Evidence saved to PDF.'
                                 + (' '+record['prediction']['invalid_reason'] if record.get('prediction') and record['prediction'].get('invalid_reason') else '')
                                 + (' WARNING: acid and new rubbing are at different locations.' if record.get('acid_target_status') == 'ACID_AT_DIFFERENT_LOCATION' else '')
                                 + (' WARNING: new rubbing overlaps previous acid.' if record.get('rub_previous_acid_overlap', 0) > 0 else '')
@@ -2854,7 +2855,7 @@ class MainWindow(QtWidgets.QWidget):
                 self.acid_instruction.setText(' '.join(n for n in notes if n) or 'Acid result saved to PDF.')
             elif record.get('close_reason'):
                 self.phase_label.setText('FINALIZED | '+('Acid not confirmed' if record.get('acid_onset') is None else 'Material result unavailable'))
-                self.acid_instruction.setText('No acid result generated. '+record.get('close_reason','')+'. Audit evidence saved.')
+                self.acid_instruction.setText(material_result_text(record,prediction_text)+'. Audit evidence saved.')
 
     def refresh_preview(self):
         worker = self.worker
@@ -2910,13 +2911,14 @@ class MainWindow(QtWidgets.QWidget):
             bg = "#c8f0c8" if done else "transparent"
             prediction = record.get('prediction') if record else None
             result_text = (f"{ {'gold_22k': '22K GOLD', 'non_gold': 'NON-GOLD', 'invalid': 'INVALID (acid model)'}[prediction['prediction']]}\n{prediction['confidence']:.1%}"
-                           if prediction else ("No acid result generated" if record and (acid or record.get('close_reason')) else ""))
+                           if prediction else (material_result_text(record,prediction_text) if record and (acid or record.get('close_reason')) else ""))
             acid_text = "\u2714" if acid else ("Testing" if pending and self.worker and self.worker.acid_token else "Ready" if pending else "")
             if self.worker is not None and self.worker.continuous_enabled:
                 acid_text = "DONE" if done else "INCOMPLETE" if record and record.get("close_reason") and not record.get("prediction") else "Saved" if acid else ("Recording" if pending else "Processing" if record else "")
+            if record and record.get('acid_onset') is not None and not prediction:acid_text='DETECTED'
             rubbing_text = record.get('rubbing_status', '') if record else ("\u2714" if rubbed else "")
             if provisional:
-                acid_text = 'Provisional\n'+('Recording' if pending else 'Saved' if record.get('close_reason') else 'Processing')
+                acid_text = 'Provisional\n'+('Recording' if pending else 'Detected' if record.get('acid_onset') is not None else 'Saved' if record.get('close_reason') else 'Processing')
                 if result_text:
                     result_text = 'Candidate recording\n'+result_text
             for c, text in ((0, f"J{jid}"+('\nPROVISIONAL' if provisional else '')), (2, rubbing_text), (4, acid_text), (5, result_text)):
@@ -2927,12 +2929,12 @@ class MainWindow(QtWidgets.QWidget):
                 item.setFont(font)
                 if c:
                     item.setForeground(QtGui.QColor(0, 150, 0))
-                if (c==2 and record and not rubbed) or (c==4 and acid_text=='INCOMPLETE'):
+                if (c==2 and record and not rubbed) or (c==4 and acid_text in ('INCOMPLETE','DETECTED')) or (c==5 and record and not prediction):
                     item.setForeground(QtGui.QColor(180,110,0))
                 if done:
                     item.setBackground(QtGui.QColor(200, 240, 200))
                 if c == 5 and record:
-                    item.setToolTip(f"Prediction only; verified label not set.\nCapture: {record['record_path']}")
+                    item.setToolTip(material_result_text(record,prediction_text)+f"\nCapture: {record.get('record_path','')}")
                     if prediction and prediction['prediction'] == 'invalid':
                         item.setForeground(QtGui.QColor(180, 110, 0))
                     elif prediction and prediction['prediction'] == 'non_gold':
@@ -2955,7 +2957,7 @@ class MainWindow(QtWidgets.QWidget):
                 else:
                     lbl.setText("" if c == 1 else "-")
                 self.table.setCellWidget(r, c, lbl)
-            self.table.setRowHeight(r, th + 6)
+            self.table.setRowHeight(r, max(th+6,130 if provisional else 110) if record and not prediction and record.get('acid_onset') is not None else th+6)
         self.refresh_acid_controls()
 
     def open_table_recording(self, row, column):

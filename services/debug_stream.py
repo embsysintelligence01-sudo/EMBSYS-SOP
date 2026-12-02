@@ -70,6 +70,11 @@ class DebugStream:
                     if k
                     in (
                         "prediction",
+                        "acid_onset",
+                        "possible_acid_first_at",
+                        "baseline_hand_check",
+                        "classification_blockers",
+                        "classification_status",
                         "record_path",
                         "close_reason",
                         "rubbing_status",

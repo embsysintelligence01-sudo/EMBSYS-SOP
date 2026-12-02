@@ -10,6 +10,7 @@ from reportlab.pdfgen import canvas
 from reportlab.lib.colors import HexColor, white
 from reportlab.lib.utils import ImageReader
 from reportlab.lib.pagesizes import A4
+from engines.purity.result_status import material_result_text
 
 NAVY=HexColor('#0c1c2b');TEAL=HexColor('#008b8b');INK=HexColor('#243546')
 PALE=HexColor('#f3f6f9');BORDER=HexColor('#d9e2ea');AMBER=HexColor('#a7600a')
@@ -251,7 +252,7 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         text(40,y+19,f"J{r['recording_candidate_id']}?" if provisional else jid,12,TEAL,True)
         picture(recording_photo(r,by_id),76,y+7,48,47,'No photo')
         text(135,y+19,audit_outcome(r)+(' | PROVISIONAL RECORDING' if provisional else ''),9 if provisional else 10,INK,True)
-        lines(135,y+36,'Acid model: '+prediction_text(r.get('prediction')),width=53,size=8,limit=2)
+        lines(135,y+36,'Acid model: '+material_result_text(r,prediction_text),width=53,size=8,limit=3)
         lines(135,y+62,'Contact: '+r.get('rubbing_contact_status','Not observed')+' | Mask: '+r.get('mask_evidence_status','Not established'),width=60,size=7,limit=2)
         text(40,y+90,'Start: '+when(r.get('started'))+' | End: '+when(r.get('finished'))+' IST',8)
         clip_button('rubbing',r.get('rubbing_clip'),W-160,y+13)
@@ -279,7 +280,10 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         picture(recording_photo(r,by_id),28,118,65,66,'No original image')
         text(105,133,'CANDIDATE JEWELLERY / UNCONFIRMED ID' if r.get('recording_assignment')=='PROVISIONAL' else 'ORIGINAL JEWELLERY / CYCLE',8)
         text(105,151,jid+' | '+str(r.get('cycle_id','legacy record')),10,INK,True)
-        text(105,169,'Acid model: '+prediction_text(r.get('prediction')),11,TEAL,True)
+        if r.get('prediction'):
+            text(105,169,'Acid model: '+prediction_text(r['prediction']),11,TEAL,True)
+        else:
+            lines(105,169,material_result_text(r,prediction_text),width=85,size=9,limit=2)
         verified_contact=r.get('rubbing_verified',False)
         target=r.get('acid_target_status')
         acid=('OVERLAPPING' if target=='ACID_OVERLAPS_NEW_RUB' else 'PARTIAL OVERLAP' if target=='ACID_PARTIALLY_OVERLAPS_NEW_RUB' else 'DIFFERENT LOCATION' if target=='ACID_AT_DIFFERENT_LOCATION' else 'COMPARISON UNAVAILABLE' if r.get('acid_onset') is not None else 'NOT CONFIRMED')
