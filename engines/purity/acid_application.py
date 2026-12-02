@@ -191,15 +191,10 @@ class AcidApplicationVerifier:
                     self._event('CANDIDATE_DISAPPEARED', timestamp, candidate)
                     self._drop(candidate)
                 continue
-            # A stable dry mark/residue already present in the baseline must
-            # not become acid merely because the cropped model detects it.
-            # Require a majority change; JPEG colour halos around an unchanged
-            # mark can otherwise pass a small changed-pixel fraction.
+            # Pixel change is diagnostic, not a progression gate. Detection and
+            # a usable persistent patch do not independently prove freshness.
             changed_patch = patch & changed_pixels(baseline, image)
-            if changed_patch.sum() < 5 or changed_patch.sum()/max(1, patch.sum()) < .50:
-                candidate.update(count=0, first=None, previous=None, patch=None,
-                                 reason='NO_NEW_PATCH_SINCE_BASELINE')
-                continue
+            changed_fraction=float(changed_patch.sum()/max(1,patch.sum()))
             previous = candidate['previous']
             previous_ts = candidate['previous_ts']
             stable = False
@@ -250,11 +245,16 @@ class AcidApplicationVerifier:
                             application_verified_at=timestamp,
                             application_timing_status=status,
                             application_verification='DETECTOR_AND_VISIBLE_PERSISTENT_PATCH',
-                            clear_patch_frames=candidate['count'])
+                            clear_patch_frames=candidate['count'],
+                            patch_changed_fraction=changed_fraction,
+                            patch_changed_pixels=int(changed_patch.sum()),
+                            visible_patch_pixels=int(patch.sum()),
+                            fresh_application_status='UNVERIFIED',freshness_warning=True)
                 if candidate.get('baseline_recovered'):
                     best.update(recovered_baseline=candidate['baseline'],
                                 recovered_baseline_timestamp=candidate['baseline_timestamp'])
-                self._event('APPLICATION_VERIFIED', timestamp, candidate, onset=first['timestamp'])
+                self._event('APPLICATION_VERIFIED', timestamp, candidate, onset=first['timestamp'],
+                            fresh_application_status='UNVERIFIED',patch_changed_fraction=changed_fraction)
                 self.pending.clear()
                 return first['timestamp'], best
         return None

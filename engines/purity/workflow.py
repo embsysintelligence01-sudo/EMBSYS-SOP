@@ -1107,7 +1107,9 @@ class ContinuousMonitor(threading.Thread):
     def _note_previous_acid_overlap(a, best):
         a.setdefault('issues',[])
         a['fresh_acid_evidence'].update({key: best.get(key) for key in
-            ('previous_acid_overlap', 'previous_acid_overlap_warning', 'freshness_warning', 'weak_change_warning')})
+            ('previous_acid_overlap', 'previous_acid_overlap_warning', 'freshness_warning', 'weak_change_warning',
+             'patch_changed_fraction','patch_changed_pixels','visible_patch_pixels','fresh_application_status')})
+        a['fresh_application_status']=best.get('fresh_application_status','UNVERIFIED')
         if best.get('freshness_warning'):
             warning=('Fresh application was not verified separately from a baseline/previous patch. '
                      'Freshness checking is advisory; the detector and clear-patch confirmation started this reaction. '
@@ -2352,7 +2354,7 @@ class ContinuousMonitor(threading.Thread):
                  'stone_coordinate_mode','stone_pose_recoveries','reference_alignment_uncertain','prebaseline_acid_checks','clearance_advisories','baseline_region_status','baseline_source','baseline_history','baseline_rejections',
                  'contact_closed_at','contact_close_reason','previous_acid_state','residue_warning','acid_search_stopped_at', 'recording_trigger',
                  'post_rub_contact_at','post_rub_at','post_rub_acid_candidate_at',
-                 'departure_required','rub_departure','baseline_invalidations')
+                 'departure_required','rub_departure','baseline_invalidations','fresh_application_status')
         record = {key: a.get(key) for key in keys}
         record.update(recording_assignment(a))
         photo_id=record.get('jewel_id') if record.get('jewel_id') is not None else record.get('recording_candidate_id')
@@ -2870,12 +2872,14 @@ class ContinuousMonitor(threading.Thread):
         self._commit(record)
 
     def _commit(self, record):
+        freshness_unverified=record.get('fresh_application_status') in ('UNVERIFIED','UNCERTAIN')
+        if freshness_unverified:record['sop_review_status']='REVIEW_REQUIRED'
         if self.backup_config['enabled']:
             backup=record.get('backup') or {}
             verified=(record.get('rubbing_verified') and record.get('mask_evidence_status')=='VERIFIED'
                 and record.get('acid_onset') is not None and record.get('acid_area_bbox')
                 and record.get('prediction') and record.get('reaction_coverage_status')=='COMPLETE'
-                and record.get('acid_target_status')=='ACID_OVERLAPS_NEW_RUB')
+                and record.get('acid_target_status')=='ACID_OVERLAPS_NEW_RUB' and not freshness_unverified)
             record['sop_review_status']='VERIFIED' if verified and not backup.get('timed_out') else 'REVIEW_REQUIRED'
             if backup.get('status')=='REVIEW_REQUIRED':record['sop_review_status']='REVIEW_REQUIRED'
             if record.get('recording_assignment')=='PROVISIONAL':record['sop_review_status']='REVIEW_REQUIRED'

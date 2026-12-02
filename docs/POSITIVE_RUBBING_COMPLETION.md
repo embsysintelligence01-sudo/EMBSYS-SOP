@@ -1,5 +1,8 @@
 # Positive rubbing completion — 2 December 2026
 
+The later [acid patch-change advisory](ACID_PATCH_CHANGE_ADVISORY.md) removes the
+50% change rejection without modifying this baseline/departure flow.
+
 This supersedes the contact-gap baseline trigger described in the earlier
 post-rub notes. Recoverable source baseline: `backup/pre-positive-rub-end-20261202`.
 The previous full purity regression passed 566 tests.

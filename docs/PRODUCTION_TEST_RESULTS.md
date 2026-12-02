@@ -31,8 +31,8 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 | purity-diagnostics | PASSED | 2.22 | Ran 3 tests in 0.107s; OK · outputs/production-validation/purity-diagnostics.log |
 | stone-initialization-controls | PASSED | 6.14 |  · outputs/production-validation/stone-initialization-controls.log |
 | operational-readiness | PASSED | 0.67 | Ran 10 tests in 0.543s; OK · outputs/production-validation/operational-readiness.log |
-| reset-replay | PASSED | 28.31 |  · outputs/production-validation/reset-replay.log |
-| publication-jobs | PASSED | 6.94 | Ran 16 tests in 6.613s; OK · outputs/production-validation/publication-jobs.log |
-| purity-regression | PASSED | 172.13 | Ran 575 tests in 169.345s; OK · outputs/production-validation/purity-regression.log |
-| source-model-integrity | PASSED | 7.59 |  · outputs/production-validation/source-model-integrity.log |
-| linked-replay | PASSED | 25.3 |  · outputs/production-validation/linked-replay.log |
+| reset-replay | PASSED | 28.66 |  · outputs/production-validation/reset-replay.log |
+| purity-regression | PASSED | 164.72 | Ran 577 tests in 162.032s; OK · outputs/production-validation/purity-regression.log |
+| source-model-integrity | PASSED | 7.33 |  · outputs/production-validation/source-model-integrity.log |
+| linked-replay | PASSED | 27.25 |  · outputs/production-validation/linked-replay.log |
+| publication-jobs | PASSED | 8.04 | Ran 16 tests in 7.798s; OK · outputs/production-validation/publication-jobs.log |

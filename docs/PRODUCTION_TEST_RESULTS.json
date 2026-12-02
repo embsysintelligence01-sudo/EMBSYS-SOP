@@ -191,36 +191,36 @@
   {
     "check": "reset-replay",
     "status": "PASSED",
-    "seconds": 28.31,
+    "seconds": 28.66,
     "summary": "",
     "log": "outputs/production-validation/reset-replay.log"
   },
   {
-    "check": "publication-jobs",
-    "status": "PASSED",
-    "seconds": 6.94,
-    "summary": "Ran 16 tests in 6.613s; OK",
-    "log": "outputs/production-validation/publication-jobs.log"
-  },
-  {
     "check": "purity-regression",
     "status": "PASSED",
-    "seconds": 172.13,
-    "summary": "Ran 575 tests in 169.345s; OK",
+    "seconds": 164.72,
+    "summary": "Ran 577 tests in 162.032s; OK",
     "log": "outputs/production-validation/purity-regression.log"
   },
   {
     "check": "source-model-integrity",
     "status": "PASSED",
-    "seconds": 7.59,
+    "seconds": 7.33,
     "summary": "",
     "log": "outputs/production-validation/source-model-integrity.log"
   },
   {
     "check": "linked-replay",
     "status": "PASSED",
-    "seconds": 25.3,
+    "seconds": 27.25,
     "summary": "",
     "log": "outputs/production-validation/linked-replay.log"
+  },
+  {
+    "check": "publication-jobs",
+    "status": "PASSED",
+    "seconds": 8.04,
+    "summary": "Ran 16 tests in 7.798s; OK",
+    "log": "outputs/production-validation/publication-jobs.log"
   }
 ]

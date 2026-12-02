@@ -53,16 +53,19 @@ class PaddedAcidDetectionTests(unittest.TestCase):
     def test_readiness_keeps_original_baseline_time_after_late_return(self):
         self.assertEqual(10, surface_ready_at(dict(surface_ready_at=10, returned=12)))
 
-    def test_unchanged_dark_mark_is_rejected_but_new_patch_can_confirm(self):
+    def test_unchanged_dark_mark_is_advisory_and_new_patch_still_progresses(self):
         before = scene()
         before[110:130, 130:140] = 25
         verifier = AcidApplicationVerifier(normalized(before, QUAD), np.zeros((256, 256), np.uint8))
         detection = dict(bbox=(125, 100, 148, 145), confidence=.88)
         verifier.offer(before, QUAD, detection, 10)
-        for ts in (10, 10.1, 10.2):
-            self.assertIsNone(verifier.observe(before, QUAD, ts))
-        self.assertEqual('NO_NEW_PATCH_SINCE_BASELINE', verifier.pending[0]['reason'])
+        self.assertIsNone(verifier.observe(before,QUAD,10))
+        _,best=verifier.observe(before,QUAD,10.1)
+        self.assertEqual('UNVERIFIED',best['fresh_application_status'])
+        self.assertEqual(0,best['patch_changed_fraction'])
+        verifier=AcidApplicationVerifier(normalized(before,QUAD),np.zeros((256,256),np.uint8))
         after = scene(acid=True)
+        verifier.offer(after,QUAD,detection,10.3)
         self.assertIsNone(verifier.observe(after, QUAD, 10.3))
         self.assertIsNotNone(verifier.observe(after, QUAD, 10.4))
 
