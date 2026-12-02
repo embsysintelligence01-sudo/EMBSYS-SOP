@@ -159,6 +159,7 @@ class BoxRecordingTrigger:
         self.pickup_sequence = 0
         self.gap_uncertainty = False
         self.resting = {}
+        self.gallery_resting = {}
         self.last_release = None
         self.activity_lifecycle = False
 
@@ -183,6 +184,7 @@ class BoxRecordingTrigger:
             self.preview = None
             self.pickup = None
             self.resting.clear()
+            self.gallery_resting.clear()
             self.last_release=None
             self.hand_error = None
         if self.hands is None and self.hand_error is None:
@@ -295,6 +297,72 @@ class BoxRecordingTrigger:
         self.pickup=None;self.latched=self.hold=None;self.gap_uncertainty=False
         return dict(event='activity_released',jewel_id=None,confirmed_at=ts,release=released)
 
+    def _rearm_grip_episode(self, ts, source, dets, held, nearby, inside, tracks=(), observed_hand_exit=False):
+        """A new grip episode need not wait for verified rubbing departure.
+
+        This is acquisition bookkeeping, never proof of jewel return or SOP
+        completion. Require fresh bed jewellery and sustained observed hand
+        absence from the working region; continuous/obscured grips stay latched.
+        """
+        pickup=self.pickup
+        if not self.activity_lifecycle or pickup is None:return None
+        fresh=0<=ts-source<=.5
+        visible_bed_gold=any(not inside(d.c) and getattr(d,'mask',None) is not None
+                             and np.any(d.mask) for d in dets)
+        expected=set(pickup.get('ownership_candidates',[]))
+        bed_ids={tr['id'] for tr in tracks if tr['id'] in expected and tr['state']=='OK'
+                 and not tr['in_hand'] and tr['det_seen']==source and not inside(tr['pos'])
+                 and tr.get('mask') is not None and np.any(tr['mask']) and
+                 any(getattr(d,'mask',None) is tr['mask'] and not inside(d.c) for d in dets)}
+        all_on_bed=bool(expected) and bed_ids==expected
+        if (self.hands is None or self.hand_error is not None or held or nearby
+                or not fresh or not visible_bed_gold or not (observed_hand_exit or all_on_bed)):
+            pickup.pop('grip_release_probe',None)
+            return None
+        probe=pickup.get('grip_release_probe')
+        if probe is None or ts-probe['last']>2.5:
+            pickup['grip_release_probe']=dict(first=ts,last=ts,count=1)
+            return None
+        if ts<=probe['last']:return None
+        probe.update(last=ts,count=probe['count']+1)
+        if probe['count']<2 or ts-probe['first']<RETURN_STABLE_S:return None
+        released=dict(pickup_id=pickup['pickup_id'],source_timestamp=source,
+                      evidence='GRIP_EPISODE_ENDED_WITH_VISIBLE_BED_JEWELLERY',
+                      release_support='WORKING_HAND_OBSERVED_OUTSIDE' if observed_hand_exit else 'ALL_ELIGIBLE_GOLD_VISIBLE_OUTSIDE',
+                      jewel_return_verified=False,identity_verified=False)
+        self.last_release=released
+        self.pickup=None;self.latched=self.hold=None;self.gap_uncertainty=False
+        return dict(event='activity_released',jewel_id=None,confirmed_at=ts,release=released)
+
+    def _refresh_resting_homes(self, ts, source, tracks, dets, held, nearby, inside):
+        """Refresh trigger positions from existing confirmed gallery answers.
+
+        Never rename tracking IDs or use an unresolved/position-only match.
+        Refresh only between grip episodes, preserving the previous cue audit.
+        """
+        if (not self.activity_lifecycle or self.pickup is not None or held or nearby
+                or self.hand_error is not None or self.hands is None or not 0<=ts-source<=.5):
+            self.gallery_resting.clear()
+            return
+        accepted=set()
+        for track in tracks:
+            jid=track['id'];mask=track.get('mask')
+            matches=[d for d in dets if getattr(d,'mask',None) is mask and
+                     getattr(d,'idres',None) is not None and d.idres[0]==jid and d.idres[1]>=.6]
+            if (track['state']!='OK' or track['in_hand'] or track['det_seen']!=source
+                    or inside(track['pos']) or mask is None or not np.any(mask) or len(matches)!=1):continue
+            if sum(getattr(d,'idres',None) is not None and d.idres[0]==jid and d.idres[1]>=.6 for d in dets)!=1:continue
+            accepted.add(jid);position=np.asarray(track['pos'])
+            old=self.gallery_resting.get(jid)
+            if old is None or source-old[2]>2.5 or np.linalg.norm(position-old[1])>RETURN_MOVE_PX:
+                self.gallery_resting[jid]=(source,position.copy(),source)
+            elif source>old[2]:
+                self.gallery_resting[jid]=(old[0],old[1],source)
+                if source-old[0]>=RETURN_STABLE_S:
+                    x,y=map(int,track['origin']);h,w=mask.shape[:2]
+                    self.homes[jid]=Home((x,y,x+w,y+h),np.asarray(mask)>0)
+        for jid in set(self.gallery_resting)-accepted:self.gallery_resting.pop(jid,None)
+
     def observe(self, key, frame, ts, tracks, dets, settings, live_frame=None, live_ts=None):
         self.prepare(key)
         self.activity_lifecycle=bool(settings.get('activity_lifecycle',False))
@@ -330,6 +398,7 @@ class BoxRecordingTrigger:
             self.latched = None
             self.pickup = None
             self.resting.clear()
+            self.gallery_resting.clear()
             for home in self.homes.values():
                 home.empty_since = None
                 home.confirmed_left = False
@@ -427,9 +496,19 @@ class BoxRecordingTrigger:
         held_labels = self.grips[-1][1] if held else ()
         if self.pickup is not None and grip_labels:
             self.pickup['last_grip_at'] = ts
+        if recovery is not None and self.activity_lifecycle:
+            self.preview['state']='Pickup identity recovered; continuing recording'
+            return recovery
         release=self._rearm_activity(ts,observation_ts,dets,held,settings)
+        if release is None:
+            observed_exit=any(hand['selected'] and not hand['in_area']
+                and hand['handedness'] in (self.pickup or {}).get('trigger_hands',[])
+                for hand in self.preview['hands'])
+            release=self._rearm_grip_episode(ts,observation_ts,dets,held,nearby,inside,tracks,observed_exit)
         if release is not None:
-            self.preview['state']='Placement observed; next pickup is armed'
+            self.preview['state']=('Grip episode ended; next pickup armed — previous identity unverified'
+                if release['release']['evidence']=='GRIP_EPISODE_ENDED_WITH_VISIBLE_BED_JEWELLERY'
+                else 'Placement observed; next pickup is armed')
             return release
         self.preview['state'] = ('Waiting for jewel pickup' if not candidates else
                                  'Hold grip inside stone area' if not grips else 'Checking pickup')
@@ -461,6 +540,7 @@ class BoxRecordingTrigger:
                     self.homes[jid] = Home((x, y, x+w, y+h), np.asarray(track['mask']) > 0)
             else:
                 self.resting.pop(jid, None)
+        self._refresh_resting_homes(ts,observation_ts,tracks,dets,held,nearby,inside)
         if recovery is not None:
             self.preview['state'] = 'Pickup identity recovered; continuing recording'
             return recovery

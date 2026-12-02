@@ -29,11 +29,11 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 | headless-handoff | PASSED | 2.27 | Ran 4 tests in 0.069s; OK · outputs/production-validation/headless-handoff.log |
 | stone-initialization-controls | PASSED | 6.14 |  · outputs/production-validation/stone-initialization-controls.log |
 | operational-readiness | PASSED | 0.67 | Ran 10 tests in 0.543s; OK · outputs/production-validation/operational-readiness.log |
-| purity-diagnostics | PASSED | 2.82 | Ran 3 tests in 0.249s; OK · outputs/production-validation/purity-diagnostics.log |
 | controller-api | PASSED | 4.83 | Ran 23 tests in 4.219s; OK · outputs/production-validation/controller-api.log |
-| linked-replay | PASSED | 28.65 |  · outputs/production-validation/linked-replay.log |
-| reset-replay | PASSED | 28.86 |  · outputs/production-validation/reset-replay.log |
 | publication-jobs | PASSED | 7.04 | Ran 16 tests in 6.743s; OK · outputs/production-validation/publication-jobs.log |
-| purity-regression | PASSED | 165.46 | Ran 591 tests in 162.263s; OK · outputs/production-validation/purity-regression.log |
-| recording-activity-lifecycle | PASSED | 4.13 | Ran 46 tests in 1.895s; OK · outputs/production-validation/recording-activity-lifecycle.log |
-| source-model-integrity | PASSED | 7.58 |  · outputs/production-validation/source-model-integrity.log |
+| purity-diagnostics | PASSED | 2.58 | Ran 3 tests in 0.201s; OK · outputs/production-validation/purity-diagnostics.log |
+| purity-regression | PASSED | 172.18 | Ran 596 tests in 169.461s; OK · outputs/production-validation/purity-regression.log |
+| recording-activity-lifecycle | PASSED | 4.17 | Ran 53 tests in 1.888s; OK · outputs/production-validation/recording-activity-lifecycle.log |
+| source-model-integrity | PASSED | 8.29 |  · outputs/production-validation/source-model-integrity.log |
+| linked-replay | PASSED | 26.55 |  · outputs/production-validation/linked-replay.log |
+| reset-replay | PASSED | 26.81 |  · outputs/production-validation/reset-replay.log |

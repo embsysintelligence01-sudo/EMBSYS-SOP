@@ -42,6 +42,48 @@ box, the existing 15-pixel stability tolerance and 0.8-second placement interval
 Repeated source frames, missing masks or ambiguous placement cannot rearm it.
 The existing original-home rearming path remains available.
 
+### Follow-up: unassigned inactivity timeout
+
+A subsequent physical session exposed a remaining deadlock: a provisional
+recording ended on inactivity without verified departure. The earlier placement
+rearming path required departure evidence, while the legacy rearming path
+required all historical homes to contain gold. Moved jewellery could therefore
+leave an old pickup latched after its activity had finalized.
+
+The trigger now also separates grip episodes from SOP completion. With the
+existing hand runtime operational, fresh bed-gold detections, no recent held
+grip and no selected-hand landmarks in the work area, an observed quiet interval
+of at least the existing 0.8 seconds rearms the next grip. Repeated hand source
+timestamps, stale detections, absent gold and hand-runtime errors do not qualify.
+Missing hand detections alone are insufficient: the working hand must be
+observed outside the region, or every eligible tracked jewel must have fresh
+actual gold pixels visible outside it. Other stationary jewels cannot mask an
+unobserved active grip. The audit records which positive support was available.
+The resulting audit event explicitly marks jewel return and identity as
+unverified. It establishes neither rubbing completion nor a baseline. The next
+pickup must independently pass the existing pickup/grip window.
+
+Between grip episodes, trigger homes can follow a resting jewel to a new
+position only when fresh detections share the track's actual gold mask and a
+unique existing gallery answer agrees with that ID at confidence at least 0.6.
+The existing 15-pixel stability tolerance and 0.8-second observation window
+apply. Position-only or uncertain matches cannot rewrite homes or tracking IDs.
+`stone_state.json` now includes bounded pickup-trigger diagnostics: pickup token,
+candidate IDs, hand state, home views and last release event.
+
+`test_pickup_episode_recovery.py` reproduces the unassigned, unrestored-home
+failure and follows it through rearming, gallery-supported resting-home refresh
+and exactly one subsequent pickup. The reproduction fails against the preceding
+trigger implementation and passes with this correction. Negative tests cover
+continuous/obscured grips, failed hands, missing/stale gold, repeated timestamps
+and unsupported gallery matches. This is a deterministic replay of the failure
+conditions; it is not a claim of running a new physical camera test.
+Follow-up validation passed: the 596-test purity regression run, the final
+53-test focused lifecycle/baseline/contact suite (including the additional
+hand-miss safeguards), Qt diagnostics, source/model integrity, linked handoff
+replay and reset replay. Results are recorded in the common test-results files.
+The pre-fix baseline is available as `backup/pre-pickup-latch-fix-20261202`.
+
 A later ambiguous pickup can open a new activity only with observed release of
 the preceding pickup. The same confirmed jewel picked up again before acid
 extends its existing activity. Multiple hands no longer permanently prohibit

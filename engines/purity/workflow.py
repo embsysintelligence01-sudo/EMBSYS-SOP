@@ -615,6 +615,11 @@ class ContinuousMonitor(threading.Thread):
         self.geometry_status['identity']=dict(state=snap['mode'],observed_ids=[tr['id'] for tr in snap['tracks']])
         self.geometry_status['evidence']=dict(recording_cycle=self.active['id'] if self.active is not None else None,
             assignment=recording_assignment(self.active) if self.active is not None else {},verification='INDEPENDENT_CHECKS_REQUIRED')
+        trigger=self.box_trigger;pickup=trigger.pickup or {};preview=trigger.preview or {}
+        self.geometry_status['pickup_trigger']=dict(pickup_id=pickup.get('pickup_id'),
+            candidate_ids=list(pickup.get('candidate_ids',[])),jewel_id=pickup.get('jewel_id'),
+            state=preview.get('state'),home_views=preview.get('detail'),
+            last_hand_sample=trigger.last_ts,last_release=copy.deepcopy(trigger.last_release))
         if ts-self.last_geometry_audit>=1 and (self.geometry_audit_future is None or self.geometry_audit_future.done()):
             self.last_geometry_audit=ts
             self.geometry_audit_future=self.report_pool.submit(atomic_json,self.directory/'stone_state.json',
