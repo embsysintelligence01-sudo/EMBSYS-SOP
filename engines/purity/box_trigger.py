@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 from engines.sealing.hand_tracking import draw_hand
+from engines.purity.stone_geometry import box_iou
 
 HOME_GOLD_FULL = 0.4
 HOME_WHITE_EMPTY = 0.7
@@ -158,6 +159,8 @@ class BoxRecordingTrigger:
         self.pickup_sequence = 0
         self.gap_uncertainty = False
         self.resting = {}
+        self.last_release = None
+        self.activity_lifecycle = False
 
     def close(self):
         if self.hands is not None:
@@ -180,6 +183,7 @@ class BoxRecordingTrigger:
             self.preview = None
             self.pickup = None
             self.resting.clear()
+            self.last_release=None
             self.hand_error = None
         if self.hands is None and self.hand_error is None:
             try:
@@ -214,7 +218,7 @@ class BoxRecordingTrigger:
             home = self.homes.get(jid)
             if home is not None and home.empty_since is not None:
                 pickup['departure_times'].setdefault(jid, home.empty_since)
-        if not pickup['single_hand']:
+        if not pickup['single_hand'] and not self.activity_lifecycle:
             return None
         # A confident gallery answer on raw gold inside the work area can
         # recover an arrival even when the position tracker lost that box.
@@ -226,15 +230,24 @@ class BoxRecordingTrigger:
                 arrivals.add(result[0])
         owner, reason = None, None
         if len(arrivals) > 1:
+            pickup.pop('arrival_probe',None)
             return None
         if len(arrivals) == 1:
             owner = next(iter(arrivals))
+            if self.activity_lifecycle:
+                probe=pickup.get('arrival_probe')
+                if probe is None or probe['id']!=owner or observed_at-probe['first']>2.5:
+                    pickup['arrival_probe']=dict(id=owner,first=observed_at,last=observed_at,count=1)
+                    return None
+                if observed_at<=probe['last']:return None
+                probe.update(last=observed_at,count=probe['count']+1)
+                if probe['count']<3:return None
             if owner not in ids and (pickup['departed']
                     or not all(views.get(jid) == 'gold' for jid in ids)
                     or ts-pickup['last_grip_at'] > HAND_HOLD_S):
                 return None
             reason = 'recognized_gold_arrival'
-        elif len(pickup['departed']) == 1:
+        elif pickup['single_hand'] and len(pickup['departed']) == 1:
             candidate = next(iter(pickup['departed']))
             if all(views.get(jid) == 'gold' for jid in eligible if jid != candidate):
                 owner = candidate
@@ -254,8 +267,37 @@ class BoxRecordingTrigger:
                         observed_at=observed_at),
                     trigger_hands=list(pickup['trigger_hands']))
 
+    def _rearm_activity(self, ts, source, dets, held, settings):
+        context=settings.get('activity_release')
+        if (not self.activity_lifecycle or self.pickup is None or not context
+                or context.get('pickup_id')!=self.pickup['pickup_id'] or self.hand_error is not None):return None
+        if held:
+            self.pickup.pop('placement_probe',None)
+            return None
+        if not 0<=ts-source<=2.5 or source<context.get('source_timestamp',-float('inf')):
+            return None
+        candidates=[d for d in dets if getattr(d,'mask',None) is not None and np.any(d.mask)
+                    and box_iou(d.box,context['box'])>=.3]
+        if len(candidates)!=1:
+            self.pickup.pop('placement_probe',None)
+            return None
+        box=tuple(map(int,candidates[0].box));centre=np.asarray(candidates[0].c)
+        probe=self.pickup.get('placement_probe')
+        if probe is None or source-probe['last']>2.5 or np.linalg.norm(centre-probe['centre'])>RETURN_MOVE_PX:
+            self.pickup['placement_probe']=dict(first=source,last=source,count=1,centre=centre.copy())
+            return None
+        if source<=probe['last']:return None
+        probe.update(last=source,count=probe['count']+1)
+        if probe['count']<2 or source-probe['first']<RETURN_STABLE_S:return None
+        released=dict(pickup_id=self.pickup['pickup_id'],activity_id=context.get('activity_id'),
+                      box=box,source_timestamp=source,evidence='VISIBLE_PLACEMENT_AFTER_GRIP_RELEASE')
+        self.last_release=released
+        self.pickup=None;self.latched=self.hold=None;self.gap_uncertainty=False
+        return dict(event='activity_released',jewel_id=None,confirmed_at=ts,release=released)
+
     def observe(self, key, frame, ts, tracks, dets, settings, live_frame=None, live_ts=None):
         self.prepare(key)
+        self.activity_lifecycle=bool(settings.get('activity_lifecycle',False))
         observation_ts = ts
         if live_ts is not None:
             if live_frame is None or live_frame.shape != frame.shape or live_ts < ts:
@@ -385,6 +427,10 @@ class BoxRecordingTrigger:
         held_labels = self.grips[-1][1] if held else ()
         if self.pickup is not None and grip_labels:
             self.pickup['last_grip_at'] = ts
+        release=self._rearm_activity(ts,observation_ts,dets,held,settings)
+        if release is not None:
+            self.preview['state']='Placement observed; next pickup is armed'
+            return release
         self.preview['state'] = ('Waiting for jewel pickup' if not candidates else
                                  'Hold grip inside stone area' if not grips else 'Checking pickup')
         if candidates and not held and not any(hand['selected'] for hand in self.preview['hands']):
@@ -423,8 +469,13 @@ class BoxRecordingTrigger:
             if quiet:
                 since = self.pickup.setdefault('quiet_since', ts)
                 if ts-since >= RETURN_STABLE_S:
+                    released=dict(pickup_id=self.pickup['pickup_id'],source_timestamp=observation_ts,
+                                  evidence='ORIGINAL_HOMES_RESTORED_AFTER_GRIP_RELEASE')
                     self.pickup = None
                     self.latched = self.hold = None
+                    if self.activity_lifecycle:
+                        self.last_release=released
+                        return dict(event='activity_released',jewel_id=None,confirmed_at=ts,release=released)
             else:
                 self.pickup.pop('quiet_since', None)
         if self.pickup is not None and self.pickup['jewel_id'] is not None:
@@ -489,7 +540,10 @@ class BoxRecordingTrigger:
                            departed=set(confirmed_ids), last_grip_at=ts,
                            departure_times={jid: self.homes[jid].empty_since for jid in confirmed_ids})
         self.preview['state'] = 'Pickup trigger confirmed' if named else 'Provisional recording; identity uncertain'
+        previous_release=self.last_release
+        self.last_release=None
         return dict(source=cue[0], jewel_id=ids[0] if named else None,
+                    previous_release=previous_release,
                     event='pickup', pickup_id=self.pickup['pickup_id'],
                     ownership_candidates=list(self.pickup['ownership_candidates']),
                     candidate_ids=list(ids), timestamp=self.hold[1], confirmed_at=ts, box=list(box),

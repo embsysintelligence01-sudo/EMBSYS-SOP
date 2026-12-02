@@ -38,6 +38,7 @@ class PurityDiagnosticsTests(unittest.TestCase):
         )
         diagnostic.event(dict(kind="reference", photo=image, timestamp=100))
         diagnostic.event(dict(kind="begin", timestamp=101))
+        diagnostic.event(dict(kind="activity_status",message="RECORDING — JEWEL ID UNRESOLVED\nActivity: raw-1"))
         diagnostic.event(
             dict(kind="contact", photo=image, timestamp=102, confirmed=True)
         )
@@ -93,6 +94,8 @@ class PurityDiagnosticsTests(unittest.TestCase):
                 view = PurityView(window, tracker)
                 initial_logs = window.log.count()
                 view.update(data)
+                self.assertIn("RECORDING",window.activity_status_label.text())
+                self.assertIn("JEWEL ID UNRESOLVED",window.activity_status_label.text())
                 self.assertEqual(window.hand_model_status.text(), "Hand model: ready")
                 self.assertIn("Baseline: CAPTURED", window.before_instruction.text())
                 self.assertIn(

@@ -23,6 +23,7 @@ REQUIRED = {
     "report-downloads",
     "desktop-integration",
     "purity-regression",
+    "recording-activity-lifecycle",
     "sealing-regression",
     "release-regression",
     "source-model-integrity",

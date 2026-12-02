@@ -28,6 +28,7 @@
     "readiness-early-start",
     "readiness-linked",
     "readiness-release",
+    "recording-activity-lifecycle",
     "release-imports",
     "release-regression",
     "releasing-replay",
@@ -39,8 +40,8 @@
     "stone-initialization-controls",
     "virtual-panel"
   ],
-  "result_sha256": "cdc958aaec633826166b4d2cbceba12a72fa66f13aea886f32d077669dacc8b1",
-  "source_migration_sha256": "98d335fb3aca12928403ab462e2c7b8b42bddc217742475fc81a71d92cfdd16b",
+  "result_sha256": "38108190e3a992ca3eb360177fee7ee0f380f90911877ac7a6525e051957ad5d",
+  "source_migration_sha256": "2455bbcc84e7cbf9d59b6f09d7685836d3b78fb8d78b8e3f6e3a1d4d746aed08",
   "physical_hardware_validation": "PENDING - not inferred from replay",
   "backup_branch": "backup/pre-production-20261128"
 }

@@ -161,20 +161,6 @@
     "log": "outputs/production-validation/headless-handoff.log"
   },
   {
-    "check": "controller-api",
-    "status": "PASSED",
-    "seconds": 4.83,
-    "summary": "Ran 23 tests in 4.216s; OK",
-    "log": "outputs/production-validation/controller-api.log"
-  },
-  {
-    "check": "purity-diagnostics",
-    "status": "PASSED",
-    "seconds": 2.22,
-    "summary": "Ran 3 tests in 0.107s; OK",
-    "log": "outputs/production-validation/purity-diagnostics.log"
-  },
-  {
     "check": "stone-initialization-controls",
     "status": "PASSED",
     "seconds": 6.14,
@@ -189,38 +175,59 @@
     "log": "outputs/production-validation/operational-readiness.log"
   },
   {
-    "check": "reset-replay",
+    "check": "purity-diagnostics",
     "status": "PASSED",
-    "seconds": 28.66,
-    "summary": "",
-    "log": "outputs/production-validation/reset-replay.log"
+    "seconds": 2.82,
+    "summary": "Ran 3 tests in 0.249s; OK",
+    "log": "outputs/production-validation/purity-diagnostics.log"
   },
   {
-    "check": "purity-regression",
+    "check": "controller-api",
     "status": "PASSED",
-    "seconds": 164.72,
-    "summary": "Ran 577 tests in 162.032s; OK",
-    "log": "outputs/production-validation/purity-regression.log"
-  },
-  {
-    "check": "source-model-integrity",
-    "status": "PASSED",
-    "seconds": 7.33,
-    "summary": "",
-    "log": "outputs/production-validation/source-model-integrity.log"
+    "seconds": 4.83,
+    "summary": "Ran 23 tests in 4.219s; OK",
+    "log": "outputs/production-validation/controller-api.log"
   },
   {
     "check": "linked-replay",
     "status": "PASSED",
-    "seconds": 27.25,
+    "seconds": 28.65,
     "summary": "",
     "log": "outputs/production-validation/linked-replay.log"
   },
   {
+    "check": "reset-replay",
+    "status": "PASSED",
+    "seconds": 28.86,
+    "summary": "",
+    "log": "outputs/production-validation/reset-replay.log"
+  },
+  {
     "check": "publication-jobs",
     "status": "PASSED",
-    "seconds": 8.04,
-    "summary": "Ran 16 tests in 7.798s; OK",
+    "seconds": 7.04,
+    "summary": "Ran 16 tests in 6.743s; OK",
     "log": "outputs/production-validation/publication-jobs.log"
+  },
+  {
+    "check": "purity-regression",
+    "status": "PASSED",
+    "seconds": 165.46,
+    "summary": "Ran 591 tests in 162.263s; OK",
+    "log": "outputs/production-validation/purity-regression.log"
+  },
+  {
+    "check": "recording-activity-lifecycle",
+    "status": "PASSED",
+    "seconds": 4.13,
+    "summary": "Ran 46 tests in 1.895s; OK",
+    "log": "outputs/production-validation/recording-activity-lifecycle.log"
+  },
+  {
+    "check": "source-model-integrity",
+    "status": "PASSED",
+    "seconds": 7.58,
+    "summary": "",
+    "log": "outputs/production-validation/source-model-integrity.log"
   }
 ]

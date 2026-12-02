@@ -35,6 +35,7 @@ class PurityDiagnostics:
     KINDS = frozenset(
         (
             "status",
+            "activity_status",
             "report",
             "residue",
             "storage",

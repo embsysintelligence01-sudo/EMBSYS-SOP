@@ -873,7 +873,7 @@ class Worker(QtCore.QThread):
                     acid_done=tr.acid_done or getattr(tr, 'test_captured', False)) for tr in self.tracks])
 
     def continuous_event(self, kind, **payload):
-        if kind in ('status', 'report', 'residue', 'storage', 'hand_model'):
+        if kind in ('status', 'report', 'residue', 'storage', 'hand_model','activity_status'):
             if kind == 'storage':
                 self.event.emit(payload['message'], 'warn' if payload.get('status')=='FAILED' else 'info')
             self.workflow.emit(dict(kind=kind, **payload))
@@ -945,8 +945,9 @@ class Worker(QtCore.QThread):
                 if payload.get('token') != self.continuous_cycle_id:
                     return
                 self.continuous_stage = dict(payload)
-                if payload.get('phase') in ('MASK_CHECK','BASELINE','WAIT_FOR_ACID','ACID_CANDIDATE',
-                                             'REACTION','PROCESSING','DONE','INCOMPLETE'):
+                phase=payload.get('phase')
+                if (phase in ('REACTION','PROCESSING','DONE','INCOMPLETE') or
+                        not payload.get('departure_required') and phase in ('MASK_CHECK','BASELINE','WAIT_FOR_ACID','ACID_CANDIDATE')):
                     self._close_stone_contact()
             elif kind == 'reference':
                 if self.continuous_cycle_id is None:
@@ -2263,6 +2264,10 @@ class MainWindow(QtWidgets.QWidget):
         self.phase_label = QtWidgets.QLabel("PROCESS: Waiting for before-stone capture")
         self.phase_label.setWordWrap(True)
         self.phase_label.setStyleSheet("font-weight: bold; font-size: 15px; color: #075985;")
+        self.activity_status_label=QtWidgets.QLabel('RECORDER — waiting for surveillance')
+        self.activity_status_label.setWordWrap(True)
+        self.activity_status_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.activity_status_label.setStyleSheet('font-weight: bold; color: #075985; padding: 8px; background: #e0f2fe; border: 1px solid #7dd3fc;')
         self.done_label = QtWidgets.QLabel("Completed jewels: none")
         self.stone_readiness_label = QtWidgets.QLabel('Stone localization: pending; recording buffer starts with surveillance.')
         self.stone_readiness_label.setWordWrap(True)
@@ -2364,6 +2369,7 @@ class MainWindow(QtWidgets.QWidget):
         side.addWidget(self.btn_packet)
         side.addWidget(self.packet_status)
         side.addWidget(self.btn_rub_reference)
+        side.addWidget(self.activity_status_label)
         side.addWidget(self.phase_label)
         side.addWidget(self.stone_readiness_label)
         side.addWidget(self.done_label)
@@ -2759,6 +2765,7 @@ class MainWindow(QtWidgets.QWidget):
         if self.sender() is not self.worker:
             return
         kind = payload['kind']
+        if kind=='activity_status':self.activity_status_label.setText(payload['message'])
         if kind=='geometry_status':
             from engines.purity.stone_geometry import diagnostic_text
             self.stone_readiness_label.setText(diagnostic_text(payload['data']))
@@ -2816,8 +2823,8 @@ class MainWindow(QtWidgets.QWidget):
             self.rub_instruction.setText('New rubbed mark: DETECTED; detection rectangle shown.'
                                          + (' Previous acid overlap: contamination possible.' if payload.get('contamination_possible') else ''))
         elif kind == 'mask_decision':
-            self.rub_instruction.setText(('New rubbed mark: checking in background. Acid baseline capture has started.' if payload.get('pending') else
-                                         'New rubbed mask: '+('DETECTED' if payload['detected'] else 'NOT DETECTED')+'. Acid baseline capture has started.')
+            self.rub_instruction.setText(('New rubbed mark: checking in background.' if payload.get('pending') else
+                                         'New rubbed mask: '+('DETECTED' if payload['detected'] else 'NOT DETECTED')+'.')
                                          + (' Previous acid overlap: contamination possible.' if payload.get('contamination_possible') else ''))
         elif kind == 'acid_area':
             self.acid_instruction.setText('ACID VERIFIED - measuring estimated acid area; original 5-second timer continues.')

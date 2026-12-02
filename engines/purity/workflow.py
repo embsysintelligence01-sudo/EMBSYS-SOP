@@ -36,6 +36,7 @@ from sop_evidence import contact_region, validate_mark, local_motion
 
 from engines.purity.box_trigger import BoxRecordingTrigger, StoneRecordingArea, HAND_CHECK_S, pixel_box
 from engines.purity.rub_completion import observe_departure, outside_stone
+from engines.purity.activity_observation import observe_activity, status_text
 from shared.inference.model_registry import model_path
 
 
@@ -437,6 +438,10 @@ class ContinuousMonitor(threading.Thread):
         self.report_dirty=False
         self.final_lock=threading.Lock()
         self.final_pending=0
+        self.release_evidence=None
+        self.last_activity_status_emit=-float('inf')
+        self.saved_activity=None
+        self.saved_activity_state=None
         self.finalization_errors=[]
         self.deferred_dir=self.directory/"deferred_recovery"
         self.deferred_dir.mkdir(exist_ok=True)
@@ -615,7 +620,26 @@ class ContinuousMonitor(threading.Thread):
             self.geometry_audit_future=self.report_pool.submit(atomic_json,self.directory/'stone_state.json',
                 dict(self.geometry_status,recording_buffer_last_written=getattr(self.journal,'last_persisted_at',None)))
             self.emit('geometry_status',data=self.geometry_status)
+        self._publish_activity_status()
         return False  # Current-frame surface clearance is never inferred from an older landmark result.
+
+    def _publish_activity_status(self, activity=None, state=None):
+        a=activity or self.active
+        now=time.time()
+        if state is None and now-self.last_activity_status_emit<.5:return
+        self.last_activity_status_emit=now
+        if a is None and self.saved_activity is not None and self.saved_activity.get('cycle_id')==self.last_cycle_id:
+            a=self.saved_activity;state=state or self.saved_activity_state
+        if state is None:
+            written=getattr(self.journal,'last_persisted_at',None)
+            operational=not self.journal.closed and written is not None and 0<=now-written<=2.5
+            state=('RECORDING' if a is not None else 'BUFFER RECORDING') if operational else 'RECORDER PENDING / STALLED'
+            if a is None and self.final_pending:state='PROCESSING'
+        token=(a.get('id') or a.get('cycle_id')) if a else self.last_cycle_id if self.final_pending else None
+        assignment=recording_assignment(a) if a else {}
+        data=dict(state=state,activity_id=token,jewel_id=a.get('jewel_id') if a else None,
+                  candidate_id=assignment.get('recording_candidate_id'))
+        self.emit('activity_status',message=status_text(data),state=state,token=token)
 
     def enable_hand_baselines(self, checks=None):
         from engines.purity.baseline_hands import BaselineHandChecks
@@ -866,6 +890,7 @@ class ContinuousMonitor(threading.Thread):
         directory.mkdir()
         self.acid_cancellations[directory.name]=threading.Event()
         self.last_photo=-1e9
+        self.release_evidence=None
         self.active = dict(id=directory.name, directory=directory, jewel_id=jid,
             started=ts, returned=None, acid_onset=None, finished=None,
             overlap_trigger_required=bool(snap.get('overlap_trigger_required',False)),rubbing_started_at=None,
@@ -908,6 +933,7 @@ class ContinuousMonitor(threading.Thread):
         if self.model_error:
             self.active['issues'].append('Model preparation: '+self.model_error)
         self.emit('begin', jewel_id=jid, token=directory.name, timestamp=ts)
+        self._publish_activity_status(self.active)
         self._phase('PICKUP', 'Following pickup; rubbing contact is not yet confirmed.', self.active)
 
     def _phase(self, phase, message, a=None, **details):
@@ -923,6 +949,7 @@ class ContinuousMonitor(threading.Thread):
             a['phase'] = phase
         self.emit('phase', phase=phase, message=message, token=token,
                   jewel_id=a.get('jewel_id') if a else None,
+                  departure_required=bool(a and a.get('departure_required')),
                   mask_state=('DETECTED / PREVIOUS ACID OVERLAP' if a.get('rub_contamination_possible') else
                               'DETECTED' if a.get('mask') is not None else
                               'NOT DETECTED' if a.get('mask_decision_at') is not None else 'CHECKING') if a else None,
@@ -1657,6 +1684,10 @@ class ContinuousMonitor(threading.Thread):
                 self._phase('WAIT_FOR_BOX', 'Waiting for a picked-up jewel and a grip inside the extended stone area.')
             return
         jid, boundary = cue['jewel_id'], cue['confirmed_at']
+        if cue.get('event')=='activity_released':
+            if self.active is not None and cue['release']['pickup_id']==(self.active.get('recording_trigger') or {}).get('pickup_id'):
+                self.active['activity_release']=copy.deepcopy(cue['release'])
+            return
         if cue.get('event') == 'identity_confirmation':
             active = self.active
             original = active.get('recording_trigger', {}) if active else {}
@@ -1678,13 +1709,20 @@ class ContinuousMonitor(threading.Thread):
             return
         active = self.active
         if active is not None:
+            previous_release=cue.get('previous_release') or {}
+            new_trip=previous_release.get('pickup_id')==(active.get('recording_trigger') or {}).get('pickup_id') and bool(previous_release)
+            if new_trip and active['jewel_id'] is not None and active['jewel_id']==jid and active.get('acid_onset') is None:
+                active.setdefault('pickup_extensions',[]).append(copy.deepcopy(active.get('recording_trigger')))
+                active['recording_trigger']=copy.deepcopy(cue)
+                return
             # An ambiguous grip cannot take ownership from an active cycle.
-            if jid is None or active['jewel_id'] == jid or boundary <= active['started']:
+            if (jid is None and not new_trip) or active['jewel_id'] == jid and not new_trip or boundary <= active['started']:
                 return
             assignment = recording_assignment(active)
             if (active['jewel_id'] is None
                     and assignment.get('recording_candidate_id') == jid
                     and not cue.get('provisional', False)
+                    and not new_trip
                     and active.get('acid_onset') is None
                     and active.get('returned') is None):
                 # A confirmed view of the same sole pickup candidate resolves
@@ -1856,7 +1894,8 @@ class ContinuousMonitor(threading.Thread):
                     not any(p['reason'].startswith('camera_gap') and p['end']>=ts-self.geometry_manager.config['grip_gap_seconds'] for p in self.journal.problems[-16:]))
                 snap=dict(snap,stone=stone,box_settings=dict(settings,points=points,home_exclusion=stone,
                           recording_continuous=recording_continuous,grip_gap_seconds=self.geometry_manager.config['grip_gap_seconds'],
-                          allow_provisional_without_identity=True,localization_provisional=self.grip_status.get('provisional',True)))
+                          allow_provisional_without_identity=True,localization_provisional=self.grip_status.get('provisional',True),
+                          activity_lifecycle=True,activity_release=self.release_evidence))
             elif 'margin_percent' in settings:
                 observing = self.box_job is not None and not self.box_job[2]
                 if observing and self.recording_points:
@@ -1958,8 +1997,14 @@ class ContinuousMonitor(threading.Thread):
             contact=snap.get('contact')
             owner_on_bed=returned
             if a.get('departure_required'):
+                local_object=observe_activity(a,snap,stone,getattr(self.box_trigger,'preview',None),
+                    self.geometry_manager.config['max_source_age_seconds'])
                 candidate_id=recording_assignment(a).get('recording_candidate_id')
                 associated=own or next((tr for tr in snap['tracks'] if tr['id']==candidate_id),None)
+                if associated is not None and not 0<=ts-associated.get('det_seen',-float('inf'))<=self.geometry_manager.config['max_source_age_seconds']:
+                    associated=None
+                if associated is None and local_object is not None:
+                    associated=dict(box=local_object['box'],det_seen=local_object['source'])
                 # A rubbed mark can still produce gold contact. Fresh detections
                 # of this jewel outside the stone distinguish it from the mark.
                 owner_on_bed=bool(associated is not None and outside_stone(associated.get('box'),stone)
@@ -1969,10 +2014,16 @@ class ContinuousMonitor(threading.Thread):
             if a.get('departure_required'):
                 event=observe_departure(a,snap,stone,recording_assignment(a).get('recording_candidate_id'),
                     max_source_age=self.geometry_manager.config['max_source_age_seconds'],
-                    observation_window=self.geometry_manager.config['window_seconds'])
+                    observation_window=self.geometry_manager.config['window_seconds'],activity_object=local_object)
                 if event is not None:
                     a['rub_departure']=event
                     a['post_rub_at']=event['first_observed_at']
+                    if event['association']=='UNASSIGNED_ACTIVITY_OBJECT':
+                        note='Rubbing departure used provisional object continuity; identity association requires review.'
+                        if note not in a['issues']:a['issues'].append(note)
+                if a.get('post_rub_at') is not None and associated is not None and outside_stone(associated.get('box'),stone):
+                    self.release_evidence=dict(pickup_id=(a.get('recording_trigger') or {}).get('pickup_id'),
+                        activity_id=a['id'],box=list(associated['box']),source_timestamp=associated['det_seen'])
                 if a.get('post_rub_at') is None and a['acid_onset'] is None:
                     self._phase('WAIT_FOR_JEWEL_DEPARTURE',
                         'Recording jewellery contact; rubbing end is unconfirmed. Waiting for fresh jewel observations outside the stone.',a)
@@ -2255,6 +2306,7 @@ class ContinuousMonitor(threading.Thread):
         self._phase('PROCESSING', 'Reaction capture finished; calculating the acid result.' if complete else
                     'Session stopped; saving incomplete test evidence.', a)
         self.emit('captured', jewel_id=a['jewel_id'], token=a['id'], capture_complete=complete)
+        self._publish_activity_status(a,'PROCESSING')
         self._queue_finalization(a)
 
     @staticmethod
@@ -2354,7 +2406,8 @@ class ContinuousMonitor(threading.Thread):
                  'stone_coordinate_mode','stone_pose_recoveries','reference_alignment_uncertain','prebaseline_acid_checks','clearance_advisories','baseline_region_status','baseline_source','baseline_history','baseline_rejections',
                  'contact_closed_at','contact_close_reason','previous_acid_state','residue_warning','acid_search_stopped_at', 'recording_trigger',
                  'post_rub_contact_at','post_rub_at','post_rub_acid_candidate_at',
-                 'departure_required','rub_departure','baseline_invalidations','fresh_application_status')
+                 'departure_required','rub_departure','baseline_invalidations','fresh_application_status',
+                 'activity_object','activity_release','pickup_extensions')
         record = {key: a.get(key) for key in keys}
         record.update(recording_assignment(a))
         photo_id=record.get('jewel_id') if record.get('jewel_id') is not None else record.get('recording_candidate_id')
@@ -2873,6 +2926,8 @@ class ContinuousMonitor(threading.Thread):
 
     def _commit(self, record):
         freshness_unverified=record.get('fresh_application_status') in ('UNVERIFIED','UNCERTAIN')
+        identity_uncertain=(record.get('recording_assignment') in ('PROVISIONAL','UNASSIGNED') or
+                (record.get('rub_departure') or {}).get('association')=='UNASSIGNED_ACTIVITY_OBJECT')
         if freshness_unverified:record['sop_review_status']='REVIEW_REQUIRED'
         if self.backup_config['enabled']:
             backup=record.get('backup') or {}
@@ -2882,7 +2937,7 @@ class ContinuousMonitor(threading.Thread):
                 and record.get('acid_target_status')=='ACID_OVERLAPS_NEW_RUB' and not freshness_unverified)
             record['sop_review_status']='VERIFIED' if verified and not backup.get('timed_out') else 'REVIEW_REQUIRED'
             if backup.get('status')=='REVIEW_REQUIRED':record['sop_review_status']='REVIEW_REQUIRED'
-            if record.get('recording_assignment')=='PROVISIONAL':record['sop_review_status']='REVIEW_REQUIRED'
+            if identity_uncertain:record['sop_review_status']='REVIEW_REQUIRED'
             timings=record.setdefault('performance_timings',{})
             for stage in ('video_decoding_seconds','edgesam_inference_seconds','rubbing_verification_seconds','acid_verification_seconds','classification_seconds'):
                 timings.setdefault(stage,0.)
@@ -2893,8 +2948,11 @@ class ContinuousMonitor(threading.Thread):
             metrics=dict(cycle_id=record.get('cycle_id'),session=str(self.directory),logged_at=time.time(),status=record['sop_review_status'],**timings)
             for log in (self.directory/'backup_performance.jsonl',diagnostics/'backup_performance.jsonl'):
                 with log.open('a') as handle:handle.write(json.dumps(metrics)+'\n')
+        if identity_uncertain:record['sop_review_status']='REVIEW_REQUIRED'
+        archived=False
         try:
             atomic_json(record['record_path'], record)
+            archived=True
             if record.get('temporal_training_capture'):
                 from acid_review_queue import preserve_review_sample
                 record['review_capture_path'] = preserve_review_sample(record['record_path'])
@@ -2910,12 +2968,16 @@ class ContinuousMonitor(threading.Thread):
             else:
                 self.tests[existing] = record
         self.emit('result', record=record)
+        if self.active is None and record.get('cycle_id')==self.last_cycle_id:
+            self.saved_activity=record
+            self.saved_activity_state='SAVED' if archived else 'ARCHIVE FAILED'
+            self._publish_activity_status(record,self.saved_activity_state)
         if (self.active is None and record.get('revision')==self.revision
                 and record.get('cycle_id')==self.last_cycle_id):
             from session_evidence import prediction_text
             phase = ('PROVISIONAL_SAVED' if record.get('recording_assignment')=='PROVISIONAL' else
                      'DONE' if record.get('prediction') and record.get('capture_complete') else 'INCOMPLETE')
-            self._phase(phase, prediction_text(record.get('prediction'))+'; audit saved.',
+            self._phase(phase, prediction_text(record.get('prediction'))+('; audit saved.' if archived else '; audit archive failed — review recording storage.'),
                         dict(id=record.get('cycle_id'),jewel_id=record.get('jewel_id')))
         try:
             self.request_report()

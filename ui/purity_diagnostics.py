@@ -60,7 +60,9 @@ class PurityView:
                 " | ".join(f"J{jid} DONE" for jid in p["completed"])
                 or "Completed jewels: none"
             )
-        if kind == "hand_model":
+        if kind == "activity_status":
+            w.activity_status_label.setText(p['message'])
+        elif kind == "hand_model":
             w.hand_model_status.setText(p["message"])
             w.hand_model_status.setToolTip(p.get("detail", ""))
         elif kind == "storage":
@@ -125,7 +127,6 @@ class PurityView:
             )
             w.rub_instruction.setText(
                 text
-                + " Acid baseline capture has started."
                 + (
                     " Previous acid overlap: contamination possible."
                     if p.get("contamination_possible")

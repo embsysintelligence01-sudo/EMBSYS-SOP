@@ -144,6 +144,14 @@ def main():
             [JEWEL / "tests", JEWEL, PACKET, ROOT],
         ),
         (
+            "recording-activity-lifecycle",
+            "purity",
+            ROOT,
+            ["-m", "unittest", "test_activity_lifecycle", "test_baseline_timing",
+             "test_rub_completion", "test_contact_gate"],
+            [JEWEL / "tests", JEWEL, PACKET, ROOT],
+        ),
+        (
             "sealing-regression",
             "packet",
             PACKET,

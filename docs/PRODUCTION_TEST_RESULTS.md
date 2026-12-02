@@ -27,12 +27,13 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 | readiness-early-start | PASSED | 55.85 |  · outputs/production-validation/readiness-early-start.log |
 | purity-only-replay | PASSED | 21.98 |  · outputs/production-validation/purity-only-replay.log |
 | headless-handoff | PASSED | 2.27 | Ran 4 tests in 0.069s; OK · outputs/production-validation/headless-handoff.log |
-| controller-api | PASSED | 4.83 | Ran 23 tests in 4.216s; OK · outputs/production-validation/controller-api.log |
-| purity-diagnostics | PASSED | 2.22 | Ran 3 tests in 0.107s; OK · outputs/production-validation/purity-diagnostics.log |
 | stone-initialization-controls | PASSED | 6.14 |  · outputs/production-validation/stone-initialization-controls.log |
 | operational-readiness | PASSED | 0.67 | Ran 10 tests in 0.543s; OK · outputs/production-validation/operational-readiness.log |
-| reset-replay | PASSED | 28.66 |  · outputs/production-validation/reset-replay.log |
-| purity-regression | PASSED | 164.72 | Ran 577 tests in 162.032s; OK · outputs/production-validation/purity-regression.log |
-| source-model-integrity | PASSED | 7.33 |  · outputs/production-validation/source-model-integrity.log |
-| linked-replay | PASSED | 27.25 |  · outputs/production-validation/linked-replay.log |
-| publication-jobs | PASSED | 8.04 | Ran 16 tests in 7.798s; OK · outputs/production-validation/publication-jobs.log |
+| purity-diagnostics | PASSED | 2.82 | Ran 3 tests in 0.249s; OK · outputs/production-validation/purity-diagnostics.log |
+| controller-api | PASSED | 4.83 | Ran 23 tests in 4.219s; OK · outputs/production-validation/controller-api.log |
+| linked-replay | PASSED | 28.65 |  · outputs/production-validation/linked-replay.log |
+| reset-replay | PASSED | 28.86 |  · outputs/production-validation/reset-replay.log |
+| publication-jobs | PASSED | 7.04 | Ran 16 tests in 6.743s; OK · outputs/production-validation/publication-jobs.log |
+| purity-regression | PASSED | 165.46 | Ran 591 tests in 162.263s; OK · outputs/production-validation/purity-regression.log |
+| recording-activity-lifecycle | PASSED | 4.13 | Ran 46 tests in 1.895s; OK · outputs/production-validation/recording-activity-lifecycle.log |
+| source-model-integrity | PASSED | 7.58 |  · outputs/production-validation/source-model-integrity.log |
