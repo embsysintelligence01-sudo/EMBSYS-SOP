@@ -154,25 +154,11 @@
     "log": "outputs/production-validation/purity-only-replay.log"
   },
   {
-    "check": "operational-readiness",
-    "status": "PASSED",
-    "seconds": 0.62,
-    "summary": "Ran 10 tests in 0.526s; OK",
-    "log": "outputs/production-validation/operational-readiness.log"
-  },
-  {
     "check": "headless-handoff",
     "status": "PASSED",
     "seconds": 2.27,
     "summary": "Ran 4 tests in 0.069s; OK",
     "log": "outputs/production-validation/headless-handoff.log"
-  },
-  {
-    "check": "reset-replay",
-    "status": "PASSED",
-    "seconds": 27.89,
-    "summary": "",
-    "log": "outputs/production-validation/reset-replay.log"
   },
   {
     "check": "controller-api",
@@ -191,36 +177,50 @@
   {
     "check": "stone-initialization-controls",
     "status": "PASSED",
-    "seconds": 5.68,
+    "seconds": 6.14,
     "summary": "",
     "log": "outputs/production-validation/stone-initialization-controls.log"
   },
   {
+    "check": "operational-readiness",
+    "status": "PASSED",
+    "seconds": 0.67,
+    "summary": "Ran 10 tests in 0.543s; OK",
+    "log": "outputs/production-validation/operational-readiness.log"
+  },
+  {
+    "check": "reset-replay",
+    "status": "PASSED",
+    "seconds": 28.31,
+    "summary": "",
+    "log": "outputs/production-validation/reset-replay.log"
+  },
+  {
+    "check": "publication-jobs",
+    "status": "PASSED",
+    "seconds": 6.94,
+    "summary": "Ran 16 tests in 6.613s; OK",
+    "log": "outputs/production-validation/publication-jobs.log"
+  },
+  {
     "check": "purity-regression",
     "status": "PASSED",
-    "seconds": 179.91,
-    "summary": "Ran 566 tests in 177.084s; OK",
+    "seconds": 172.13,
+    "summary": "Ran 575 tests in 169.345s; OK",
     "log": "outputs/production-validation/purity-regression.log"
   },
   {
     "check": "source-model-integrity",
     "status": "PASSED",
-    "seconds": 8.59,
+    "seconds": 7.59,
     "summary": "",
     "log": "outputs/production-validation/source-model-integrity.log"
   },
   {
     "check": "linked-replay",
     "status": "PASSED",
-    "seconds": 26.49,
+    "seconds": 25.3,
     "summary": "",
     "log": "outputs/production-validation/linked-replay.log"
-  },
-  {
-    "check": "publication-jobs",
-    "status": "PASSED",
-    "seconds": 6.74,
-    "summary": "Ran 16 tests in 6.532s; OK",
-    "log": "outputs/production-validation/publication-jobs.log"
   }
 ]

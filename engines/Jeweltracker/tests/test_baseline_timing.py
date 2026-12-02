@@ -24,8 +24,13 @@ class BaselineTimingTests(unittest.TestCase):
             a=monitor.active
             monitor._contact(a,contact(100.1,confirmed=False))
             monitor.step(snap(100.45,held=1))
-            self.assertEqual(100.45,a['baseline_at'])
-            self.assertEqual('POST_RUB_CONTACT_END',a['baseline_source'])
+            self.assertIsNone(a['baseline_at'])
+            for ts in (100.6,100.8):
+                value=snap(ts,held=1);value['tracks'][0]['box']=(285,85,315,115)
+                value['contact']=contact(ts,confirmed=False)  # The rubbed mark still looks like gold.
+                monitor.step(value)
+            self.assertEqual(100.8,a['baseline_at'])
+            self.assertEqual('POST_RUB_JEWEL_DEPARTURE',a['baseline_source'])
             self.assertTrue(a['post_rub_baseline_locked'])
             self.assertFalse(a['live_rub'])
             self.assertEqual('UNCONFIRMED',a['rubbing_status'])
@@ -171,8 +176,12 @@ class BaselineTimingTests(unittest.TestCase):
             monitor._contact(a,contact(100.1,confirmed=True))
             a['prebaseline_acid_checks']=[dict(timestamp=100.05,detections=[dict(confidence=.52)])]
             monitor.step(snap(100.45,held=1))
-            self.assertEqual('POST_RUB_CONTACT_END',a['baseline_source'])
-            self.assertEqual(100.45,a['baseline_at'])
+            self.assertIsNone(a['baseline_at'])
+            for ts in (100.6,100.8):
+                value=snap(ts,held=1);value['tracks'][0]['box']=(285,85,315,115)
+                monitor.step(value)
+            self.assertEqual('POST_RUB_JEWEL_DEPARTURE',a['baseline_source'])
+            self.assertEqual(100.8,a['baseline_at'])
             self.assertEqual('UNKNOWN',monitor.surface_visibility['state'])
             self.assertTrue(monitor.journal.closed is False)
 

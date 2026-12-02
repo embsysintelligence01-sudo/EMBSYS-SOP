@@ -208,9 +208,6 @@ class StoneGeometryManager:
             return False
         bounds = np.median([s["bbox"] for s in group], axis=0)
         moved = self.geometry is not None and not self.compatible(self.anchor, bounds)
-        if self.geometry is None or moved:
-            self.revision += 1
-            self.anchor = bounds.copy()
         previous = self.geometry
         previous_precise = previous is not None and previous.get("quad") is not None
         quads = [
@@ -223,6 +220,25 @@ class StoneGeometryManager:
             if len(quads) >= self.config["required_observations"]
             else None
         )
+        if moved and previous_precise:
+            # A truncated/extended box under a hand cannot prove relocation.
+            # Require a new segmentation consensus with a comparable stone shape.
+            old_quad = np.asarray(previous['quad'],np.float32)
+            old_bounds = np.r_[old_quad.min(axis=0),old_quad.max(axis=0)]
+            new_bounds = None if quad is None else np.r_[quad.min(axis=0),quad.max(axis=0)]
+            comparable = False
+            if quad is not None:
+                old_edges=np.sort(np.linalg.norm(np.roll(old_quad,-1,axis=0)-old_quad,axis=1))
+                new_edges=np.sort(np.linalg.norm(np.roll(quad,-1,axis=0)-quad,axis=1))
+                ratios=np.minimum(old_edges,new_edges)/np.maximum(1.,np.maximum(old_edges,new_edges))
+                comparable=bool(np.all(ratios>=1-self.config.get('relocation_shape_tolerance',.15)))
+            if quad is None or not comparable or self.compatible(old_bounds,new_bounds):
+                self.current_reliable=False
+                self.reason='RELOCATION_UNCONFIRMED_GEOMETRY_RETAINED'
+                return False
+        if self.geometry is None or moved:
+            self.revision += 1
+            self.anchor = bounds.copy()
         quad_timestamp = (
             max(
                 (s["timestamp"] for s in group if s.get("quad") is not None),

@@ -35,6 +35,7 @@ from rubbing_recovery import recover_contact
 from sop_evidence import contact_region, validate_mark, local_motion
 
 from engines.purity.box_trigger import BoxRecordingTrigger, StoneRecordingArea, HAND_CHECK_S, pixel_box
+from engines.purity.rub_completion import observe_departure, outside_stone
 from shared.inference.model_registry import model_path
 
 
@@ -59,6 +60,7 @@ from engines.purity.pickup_trigger import HAND, PICKUP_STATES, visibility, choos
 # Trial policy: covered jewels remain tracked, but cannot start a test cycle.
 
 PHASE_TITLES = {
+    'WAIT_FOR_JEWEL_DEPARTURE': 'RUBBING END UNCONFIRMED — RECORDING CONTINUES',
     'WAIT_FOR_CONTACT': 'WAITING FOR JEWEL / STONE OVERLAP',
     'WAIT_FOR_BOX': 'WAITING FOR GRIP NEAR STONE',
     'STONE_LOCALIZATION_PENDING': 'STONE LOCALIZATION PENDING — RECORDING BUFFER ACTIVE',
@@ -673,10 +675,12 @@ class ContinuousMonitor(threading.Thread):
         """Finalizer-only, bounded lookup of genuine recorded pre-candidate frames."""
         if self.baseline_hands is None:
             return
+        if a.get('departure_required') and a.get('post_rub_at') is None:return
         cutoff = self._first_acid_candidate(a)
         if cutoff is None:
             return
         start = max(a.get('last_rub', a['started']),a.get('post_rub_contact_at',a['started'])) + .3
+        if a.get('departure_required'):start=max(a['post_rub_at'],a.get('geometry_epoch_start',a['post_rub_at']))
         if not a.get('live_rub'):
             start = max(start, surface_ready_at(a) or start)
         entries = self.journal.between(start, cutoff-.25, fps=2)
@@ -887,6 +891,7 @@ class ContinuousMonitor(threading.Thread):
                            application_verifier=None, acid_candidate_events=[],
                            contact_closed_at=None, contact_close_reason=None, return_probe=None)
         if self.geometry_manager is not None:
+            self.active['departure_required']=True
             self.active['initial_geometry']=copy.deepcopy(getattr(self,'geometry_status',{}))
             self.active['geometry_revision']=self.geometry_manager.revision
             if getattr(self,'grip_status',{}).get('provisional'):
@@ -929,6 +934,8 @@ class ContinuousMonitor(threading.Thread):
                   **details)
 
     def _baseline(self, a, frame, ts, quad=None, source='POST_RUB_COMPARISON', replace=False):
+        if a.get('departure_required') and (a.get('post_rub_at') is None or ts<a['post_rub_at']):
+            return  # A detection gap, mark or visible hand is not rubbing completion.
         if a.get('acid_onset') is not None or (a.get('baseline_at') is not None and not replace):
             return
         cutoff = self._first_acid_candidate(a)
@@ -970,7 +977,8 @@ class ContinuousMonitor(threading.Thread):
         a['application_verifier'] = None
         a['fresh_acid_status'] = 'CLEAR_PATCH_NOT_CONFIRMED'
         a['acid_baseline_checked'] = False
-        a['baseline_start_image'] = self._picture(a['directory'], 'baseline_start', frame)
+        name=f'baseline_start_{ts:.6f}' if a.get('departure_required') else 'baseline_start'
+        a['baseline_start_image'] = self._picture(a['directory'], name, frame)
         if a.get('finished') is not None:
             return  # Recovery metadata must not replace the active cycle's UI phase.
         self.emit('baseline', jewel_id=a['jewel_id'], token=a['id'], timestamp=ts,
@@ -1016,16 +1024,18 @@ class ContinuousMonitor(threading.Thread):
         """
         if a.get('acid_onset') is not None:
             return
+        if a.get('departure_required') and a.get('post_rub_at') is None:return
         candidates = a.setdefault('baseline_candidates', [])
         last_rub = max(a.get('last_rub', a['started']),a.get('post_rub_contact_at',a['started']))
+        lower = a['post_rub_at'] if a.get('departure_required') else last_rub+.3
         # A further rubbing pass invalidates earlier post-rub comparisons.
-        candidates[:] = [item for item in candidates if item['timestamp'] >= last_rub + .3]
+        candidates[:] = [item for item in candidates if item['timestamp'] >= lower]
         cutoff = ContinuousMonitor._first_acid_candidate(a)
         if cutoff is not None:
             candidates[:] = [item for item in candidates if item['timestamp'] < cutoff]
             if timestamp >= cutoff:
                 return
-        if timestamp - last_rub < .3 or timestamp-a.get('last_baseline_sample', -1e9) < .2:
+        if timestamp < lower or timestamp-a.get('last_baseline_sample', -1e9) < .2:
             return
         a['last_baseline_sample'] = timestamp
         candidates.append(dict(timestamp=timestamp, image=normalized(frame, quad)))
@@ -1427,6 +1437,7 @@ class ContinuousMonitor(threading.Thread):
                   stone=box_of(quad), photo=candidate['photo'], contamination_possible=bool(contaminated))
 
     def _close_contact(self, a, timestamp, reason):
+        if a.get('departure_required') and reason not in ('ACID_APPLICATION','CYCLE_FINISHED'):return
         if a.get('contact_closed_at') is not None:
             return
         a['contact_closed_at'],a['contact_close_reason']=timestamp,reason
@@ -1451,11 +1462,13 @@ class ContinuousMonitor(threading.Thread):
         return probe['count']>=2 and timestamp-probe['start']>=.12
 
     def _contact(self,a,contact,owner_on_bed=False):
+        if a.get('departure_required') and a.get('acid_onset') is not None:return
         if a.get('overlap_trigger_required') and a.get('rubbing_started_at') is None:
             return
-        if (owner_on_bed or a.get('contact_closed_at') is not None
+        if owner_on_bed:return
+        if (not a.get('departure_required') and (a.get('contact_closed_at') is not None
                 or a.get('returned') is not None or a.get('mask') is not None
-                or a.get('baseline_at') is not None):
+                or a.get('baseline_at') is not None)):
             return
         if not contact or contact['timestamp']<a['started'] or (a['acid_onset'] is not None and contact['timestamp']>=a['acid_onset']):
             return
@@ -1464,6 +1477,22 @@ class ContinuousMonitor(threading.Thread):
         if a.get('last_contact_ts',-1)>=contact['timestamp']:
             return
         a['last_contact_ts']=contact['timestamp']
+        if a.get('departure_required'):
+            a.pop('departure_probe',None)
+            if a.get('post_rub_at') is not None and contact['timestamp']>=a['post_rub_at']:
+                a.setdefault('baseline_invalidations',[]).append(dict(timestamp=contact['timestamp'],
+                    reason='JEWEL_CONTACT_RESUMED',baseline_at=a.get('baseline_at'),image=a.get('baseline_start_image'),
+                    departure=a.get('rub_departure')))
+                a['post_rub_at']=None;a['rub_departure']=None
+                a['baseline_at']=a['surface_ready_at']=a['returned']=None
+                a['baseline_start_image']=a['baseline_source']=None
+                a['return_frame']=a['return_frame_timestamp']=None
+                a['jewel_placement_at']=a['jewel_placement_baseline_at']=None
+                a['fresh_gate']=a['application_verifier']=None
+                a['baseline_candidates']=[];a['baseline_hand_samples']={}
+                a['post_rub_baseline_locked']=False
+                a['fresh_acid_status']='WAITING_FOR_JEWEL_DEPARTURE'
+                a['issues'].append('Jewellery contact resumed; earlier comparison retained as history. Recording and contact tracking continued.')
         if self.geometry_manager is not None:
             a['post_rub_contact_at']=contact['timestamp']
         quad=self._quad_at(a,contact['timestamp'])
@@ -1905,16 +1934,6 @@ class ContinuousMonitor(threading.Thread):
                 a.setdefault('reaction_poses', []).append((ts, local_quad.copy()))
                 if self.pose.geometry_ts != ts:
                     a['stone_coordinate_mode'] = 'ESTABLISHED_COORDINATES_STATIONARY_BED'
-            if geometry_known and (a['live_rub'] or a.get('baseline_at') is not None or a.get('post_rub_contact_at') is not None):
-                self._buffer_baseline(a, frame, local_quad, ts)
-                if any(item['timestamp'] == ts for item in a.get('baseline_candidates', [])):
-                    self._request_baseline_hands(a, frame, local_quad, ts)
-            self._update_baseline_visibility(a)
-            if a.get('baseline_at') is not None and a['acid_onset'] is None:
-                self._verify_application(a,frame,local_quad,ts,clear,geometry_known)
-            if a['acid_onset'] is None and self._inactivity(a,snap,stone,previous_ts):
-                self._finish(ts,'Acid not confirmed after genuine SOP inactivity.',reason='INACTIVITY_TIMEOUT')
-                return
             own = next((tr for tr in snap['tracks'] if tr['id'] == a['jewel_id']), None)
             if own and visibility(own, ts, snap['bench_moving']) == 'MISSED':
                 a['identity_status'] = 'MISSED_DURING_PROCESS'
@@ -1933,16 +1952,40 @@ class ContinuousMonitor(threading.Thread):
                 returned = intersection/max(1., (b[2]-b[0])*(b[3]-b[1])) < .05
             if own is None or a['identity_status'] == 'MISSED_DURING_PROCESS':
                 # Keep the camera process moving, but never relabel this as a returned jewel.
-                returned = clear and ts-a.get('last_rub', a['started']) >= 2
-            self._contact(a,snap.get('contact'),owner_on_bed=returned)
-            if (self.geometry_manager is not None and contact_armed and geometry_known
-                    and a.get('post_rub_contact_at') is not None
-                    and ts-a['post_rub_contact_at']>=.3 and a.get('baseline_at') is None
-                    and a['acid_onset'] is None):
-                a.setdefault('post_rub_at',ts)
-                # Retain the first post-contact comparison even if the hand
-                # remains. Its local visibility is checked before verification.
-                self._baseline(a,frame,ts,local_quad,source='POST_RUB_CONTACT_END')
+                returned = False if a.get('departure_required') else clear and ts-a.get('last_rub', a['started']) >= 2
+            contact=snap.get('contact')
+            owner_on_bed=returned
+            if a.get('departure_required'):
+                candidate_id=recording_assignment(a).get('recording_candidate_id')
+                associated=own or next((tr for tr in snap['tracks'] if tr['id']==candidate_id),None)
+                # A rubbed mark can still produce gold contact. Fresh detections
+                # of this jewel outside the stone distinguish it from the mark.
+                owner_on_bed=bool(associated is not None and outside_stone(associated.get('box'),stone)
+                    and 0<=ts-associated['det_seen']<=self.geometry_manager.config['max_source_age_seconds']
+                    and (contact is None or associated['det_seen']>=contact['timestamp']))
+            self._contact(a,contact,owner_on_bed=owner_on_bed)
+            if a.get('departure_required'):
+                event=observe_departure(a,snap,stone,recording_assignment(a).get('recording_candidate_id'),
+                    max_source_age=self.geometry_manager.config['max_source_age_seconds'],
+                    observation_window=self.geometry_manager.config['window_seconds'])
+                if event is not None:
+                    a['rub_departure']=event
+                    a['post_rub_at']=event['first_observed_at']
+                if a.get('post_rub_at') is None and a['acid_onset'] is None:
+                    self._phase('WAIT_FOR_JEWEL_DEPARTURE',
+                        'Recording jewellery contact; rubbing end is unconfirmed. Waiting for fresh jewel observations outside the stone.',a)
+                if a.get('post_rub_at') is not None and geometry_known and a.get('baseline_at') is None and a['acid_onset'] is None:
+                    self._baseline(a,frame,ts,local_quad,source='POST_RUB_JEWEL_DEPARTURE')
+            if geometry_known and (a['live_rub'] or a.get('baseline_at') is not None or a.get('post_rub_contact_at') is not None):
+                self._buffer_baseline(a, frame, local_quad, ts)
+                if any(item['timestamp'] == ts for item in a.get('baseline_candidates', [])):
+                    self._request_baseline_hands(a, frame, local_quad, ts)
+            self._update_baseline_visibility(a)
+            if a.get('baseline_at') is not None and a['acid_onset'] is None:
+                self._verify_application(a,frame,local_quad,ts,clear,geometry_known)
+            if a['acid_onset'] is None and self._inactivity(a,snap,stone,previous_ts):
+                self._finish(ts,'Acid not confirmed after genuine SOP inactivity.',reason='INACTIVITY_TIMEOUT')
+                return
             reliable_return=self._reliable_return(a,own,returned,ts)
             placement_track = own
             if placement_track is None:
@@ -2027,7 +2070,7 @@ class ContinuousMonitor(threading.Thread):
                     self._phase('MASK_CHECK', 'Jewel returned and stone centre inside test ROI; checking the new rubbed mask.', a)
             # A changed-mark candidate can start the bed checks after a box cue.
             # The existing contact and mask verification still decide the result.
-            if (contact_armed and surface_ready_at(a) is None
+            if (not a.get('departure_required') and contact_armed and surface_ready_at(a) is None
                     and (a['live_rub'] or a['mask'] is not None or (box_mode and a.get('mask_candidate') is not None))
                     and geometry_known
                     and ts-a.get('last_rub', a['started']) >= .6):
@@ -2108,7 +2151,9 @@ class ContinuousMonitor(threading.Thread):
                         self.recovery_job = (self.finish_pool.submit(self._search_recording,
                             dict(a, poses=list(a['poses']), fresh_gate=a['fresh_gate'].fork()), a['recovery_cursor'], ts-.2), a['id'])
             else:
-                if not contact_armed:
+                if a.get('departure_required') and a.get('post_rub_at') is None:
+                    self._phase('WAIT_FOR_JEWEL_DEPARTURE','Recording continues. Rubbing end is uncertain until the associated jewel is observed outside the stone.',a)
+                elif not contact_armed:
                     self._phase('WAIT_FOR_CONTACT','Waiting for jewel overlap inside the stone; movement or hand coverage alone does not start rubbing evidence.',a)
                 elif returned:
                     message = 'Acid model and recording continue. Comparison evidence: '+a.get('baseline_region_status',
@@ -2306,7 +2351,8 @@ class ContinuousMonitor(threading.Thread):
                  'application_verification','clear_patch_frames','acid_candidate_events',
                  'stone_coordinate_mode','stone_pose_recoveries','reference_alignment_uncertain','prebaseline_acid_checks','clearance_advisories','baseline_region_status','baseline_source','baseline_history','baseline_rejections',
                  'contact_closed_at','contact_close_reason','previous_acid_state','residue_warning','acid_search_stopped_at', 'recording_trigger',
-                 'post_rub_contact_at','post_rub_at','post_rub_acid_candidate_at')
+                 'post_rub_contact_at','post_rub_at','post_rub_acid_candidate_at',
+                 'departure_required','rub_departure','baseline_invalidations')
         record = {key: a.get(key) for key in keys}
         record.update(recording_assignment(a))
         photo_id=record.get('jewel_id') if record.get('jewel_id') is not None else record.get('recording_candidate_id')

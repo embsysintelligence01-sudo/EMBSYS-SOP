@@ -12,7 +12,7 @@ from engines.purity.stone_geometry import (
 )
 from engines.purity.box_trigger import BoxRecordingTrigger
 import test_fixed_box_recording as box_fixtures
-from test_sop_revision import monitor_case, snap
+from test_sop_revision import monitor_case, snap, contact
 from test_continuous_testing import scene, QUAD, STONE
 
 
@@ -437,4 +437,13 @@ class RefinementTests(unittest.TestCase):
             self.assertNotIn("geometry_invalidated_at", active)
             self.assertIsNotNone(monitor.pose.geometry_quad)
             monitor._baseline(active, scene(), 100.8, QUAD)
-            self.assertEqual(100.8, active["baseline_at"])
+            self.assertIsNone(active['baseline_at'])
+            active['recording_trigger']=dict(provisional=True,candidate_ids=[1])
+            monitor._contact(active,contact(100.8,confirmed=False))
+            for ts in (100.9,101.1):
+                value=snap(ts)
+                value['box_settings']=dict(margin_percent=25,pinch_px=40,hand='Any',gold_fallback=False)
+                value['tracks'][0]['box']=(285,85,315,115)
+                monitor.step(value)
+            self.assertEqual(101.1,active['baseline_at'])
+            self.assertIsNone(active['jewel_id'])

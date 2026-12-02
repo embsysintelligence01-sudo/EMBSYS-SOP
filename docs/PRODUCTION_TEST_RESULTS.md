@@ -26,13 +26,13 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 | readiness-degraded | PASSED | 44.0 |  · outputs/production-validation/readiness-degraded.log |
 | readiness-early-start | PASSED | 55.85 |  · outputs/production-validation/readiness-early-start.log |
 | purity-only-replay | PASSED | 21.98 |  · outputs/production-validation/purity-only-replay.log |
-| operational-readiness | PASSED | 0.62 | Ran 10 tests in 0.526s; OK · outputs/production-validation/operational-readiness.log |
 | headless-handoff | PASSED | 2.27 | Ran 4 tests in 0.069s; OK · outputs/production-validation/headless-handoff.log |
-| reset-replay | PASSED | 27.89 |  · outputs/production-validation/reset-replay.log |
 | controller-api | PASSED | 4.83 | Ran 23 tests in 4.216s; OK · outputs/production-validation/controller-api.log |
 | purity-diagnostics | PASSED | 2.22 | Ran 3 tests in 0.107s; OK · outputs/production-validation/purity-diagnostics.log |
-| stone-initialization-controls | PASSED | 5.68 |  · outputs/production-validation/stone-initialization-controls.log |
-| purity-regression | PASSED | 179.91 | Ran 566 tests in 177.084s; OK · outputs/production-validation/purity-regression.log |
-| source-model-integrity | PASSED | 8.59 |  · outputs/production-validation/source-model-integrity.log |
-| linked-replay | PASSED | 26.49 |  · outputs/production-validation/linked-replay.log |
-| publication-jobs | PASSED | 6.74 | Ran 16 tests in 6.532s; OK · outputs/production-validation/publication-jobs.log |
+| stone-initialization-controls | PASSED | 6.14 |  · outputs/production-validation/stone-initialization-controls.log |
+| operational-readiness | PASSED | 0.67 | Ran 10 tests in 0.543s; OK · outputs/production-validation/operational-readiness.log |
+| reset-replay | PASSED | 28.31 |  · outputs/production-validation/reset-replay.log |
+| publication-jobs | PASSED | 6.94 | Ran 16 tests in 6.613s; OK · outputs/production-validation/publication-jobs.log |
+| purity-regression | PASSED | 172.13 | Ran 575 tests in 169.345s; OK · outputs/production-validation/purity-regression.log |
+| source-model-integrity | PASSED | 7.59 |  · outputs/production-validation/source-model-integrity.log |
+| linked-replay | PASSED | 25.3 |  · outputs/production-validation/linked-replay.log |

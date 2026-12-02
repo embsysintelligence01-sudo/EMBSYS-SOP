@@ -1,5 +1,10 @@
 # Post-rubbing baseline capture — 1 December 2026
 
+Current production behavior is superseded by
+[positive rubbing completion](POSITIVE_RUBBING_COMPLETION.md): elapsed contact gaps
+no longer start a baseline. The earlier implementation and its regression results
+below are retained as migration history.
+
 The purity flow now retains the first comparison after observed jewellery contact
 ends, using the existing 0.3-second contact-gap/buffer policy. This is an observed
 pause, not a claim that physical rubbing completion or chemical cleanliness has
