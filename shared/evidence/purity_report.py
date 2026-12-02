@@ -234,7 +234,7 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         else:
             text(x+8,y+16,label+' unavailable',7,AMBER)
     header('Gold Loan SOP | Session Audit','Actual session evidence | Material prediction and process verification are separate')
-    completed=sum(bool(r.get('capture_complete')) for r in tests)
+    completed=sum(bool(r.get('capture_complete') or (r.get('acid_visual_evidence') or {}).get('fallback_fields')) for r in tests)
     summary=[('JEWELS',len(jewels)),('TEST CYCLES',len(tests)),('ACID CAPTURES',completed)]
     card_width=(W-56-20)/3
     for i,(label,value) in enumerate(summary):
@@ -287,6 +287,8 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         verified_contact=r.get('rubbing_verified',False)
         target=r.get('acid_target_status')
         acid=('OVERLAPPING' if target=='ACID_OVERLAPS_NEW_RUB' else 'PARTIAL OVERLAP' if target=='ACID_PARTIALLY_OVERLAPS_NEW_RUB' else 'DIFFERENT LOCATION' if target=='ACID_AT_DIFFERENT_LOCATION' else 'COMPARISON UNAVAILABLE' if r.get('acid_onset') is not None else 'NOT CONFIRMED')
+        visual=r.get('acid_visual_evidence') or {}
+        if visual.get('fallback_fields') and r.get('acid_onset') is None:acid='DETECTED - UNVERIFIED'
         contact_caption=when(r.get('rub_timestamp'))+' | '+r.get('rubbing_contact_reason','Contact unavailable')
         mask_caption=when(r.get('mask_timestamp',r.get('candidate_mask_timestamp',r.get('mask_completed_at'))))+' | '+r.get('mask_reason','New mask unavailable')
         panel(28,196,264,235,'01 / Rubbing contact',r.get('rub_image'),contact_caption,
@@ -297,10 +299,16 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         mask_caption+=' | '+str(r.get('rub_evidence_source',r.get('evidence_source','LIVE / RECORDED MODEL')))
         acid_caption=when(r.get('acid_placement_timestamp',r.get('acid_onset')))+' | '+(target or 'Fresh application not established')
         acid_caption+=' | '+str(r.get('acid_evidence_source',r.get('evidence_source','LIVE / RECORDED MODEL')))
+        if visual.get('fallback_fields'):
+            acid_caption+=' | Detector confidence '+format(visual.get('detector_confidence') or 0,'.1%')+'; visual capture unverified'
         verified_acid=target=='ACID_OVERLAPS_NEW_RUB'
         panel(28,444,264,238,'03 / Acid placement',r.get('acid_rub_comparison_image') or r.get('acid_detection_image'),acid_caption,
               status='VERIFIED - OVERLAPPING' if verified_acid else acid,verified=verified_acid)
         reaction_caption=when(r.get('reaction_first_timestamp'))+' / '+when(r.get('reaction_last_timestamp'))+' | '+str(round(r.get('usable_reaction_seconds',0),2))+' s usable of 5.0 s requested'
+        if visual.get('fallback_fields'):
+            first=r.get('reaction_first_timestamp');last=r.get('reaction_last_timestamp')
+            duration=max(0.,float(last-first)) if first is not None and last is not None else 0.
+            reaction_caption=when(first)+' / '+when(last)+' | '+str(round(duration,2))+' s observed of 5.0 s requested | UNVERIFIED visual capture'
         panel(304,444,264,238,'04 / Reaction observation',r.get('reaction_first_image') or r.get('acid_image'),reaction_caption,second=r.get('acid_image'))
         missed=sum(max(0,v['end']-v['start']) for v in r.get('visibility',[]) if v.get('jewel_id')==r.get('jewel_id') and v['status']=='MISSED')
         box(28,696,540,103,PALE)
@@ -323,6 +331,7 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         details=[]
         if r.get('backup'):
             details.append('Backup verification: '+str(r['backup'].get('status'))+' | '+str(r['backup'].get('reason')))
+        if r.get('acid_visual_evidence'):details.append('Unverified acid visual evidence: '+str(r['acid_visual_evidence']))
         if r.get('performance_timings'):details.append('Processing seconds and counts: '+str(r['performance_timings']))
         if r.get('sop_review_status'):details.append('SOP evidence status: '+r['sop_review_status'])
         if r.get('baseline_source'):details.append('Acid baseline source: '+r['baseline_source'])

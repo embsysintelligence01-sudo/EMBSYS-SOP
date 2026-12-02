@@ -39,6 +39,7 @@ from engines.purity.rub_completion import observe_departure, outside_stone
 from engines.purity.activity_observation import observe_activity, status_text
 from engines.purity.baseline_policy import timing_rejection, resolved_candidate_times
 from engines.purity.result_status import material_result_text
+from engines.purity.acid_visual_evidence import retain_candidate, save_visual_evidence
 from shared.inference.model_registry import model_path
 
 
@@ -1396,6 +1397,8 @@ class ContinuousMonitor(threading.Thread):
         if quad is not None:
             found=[d for d in found if cv2.pointPolygonTest(np.asarray(quad,np.float32),
                 ((d['bbox'][0]+d['bbox'][2])/2,(d['bbox'][1]+d['bbox'][3])/2),False)>=0]
+        if a is not None and a['id']==cycle_id:
+            retain_candidate(a,observed,found)
         if self.geometry_manager is not None and a is not None and a['id']==cycle_id and source_found:
             a.setdefault('possible_acid_first_at',observed)
             a.setdefault('possible_acid_events',[]).append(dict(timestamp=observed,
@@ -1665,6 +1668,7 @@ class ContinuousMonitor(threading.Thread):
 
     def _inactivity(self,a,snap,stone,previous_ts):
         ts=snap['timestamp']
+        if ts<a.get('visual_reaction_until',-float('inf')):return False
         if self.geometry_manager is not None and a.get('possible_acid_first_at') is not None and ts<a['possible_acid_first_at']+5:
             return False  # Preserve candidate reaction footage; never declare it verified.
         if previous_ts>0 and ts-previous_ts>1:
@@ -2505,6 +2509,9 @@ class ContinuousMonitor(threading.Thread):
             a['issues'].append('Recovery/save error: '+str(exc))
             a['backup']=dict(status='REVIEW_REQUIRED',reason=str(exc))
             record = a.get('saved_record') or self._record(a)
+            try:save_visual_evidence(self,a,record)
+            except (OSError,ValueError,cv2.error) as visual_error:
+                record.setdefault('acid_visual_evidence',{})['error']=str(visual_error)
             self._commit(record)
 
     def _record(self, a):
@@ -2520,7 +2527,7 @@ class ContinuousMonitor(threading.Thread):
                  'post_rub_contact_at','post_rub_at','post_rub_acid_candidate_at',
                  'departure_required','rub_departure','baseline_invalidations','fresh_application_status',
                  'activity_object','activity_release','pickup_extensions',
-                 'baseline_recovery_validation','acid_candidate_resolutions','workflow_history_notes')
+                 'baseline_recovery_validation','acid_candidate_resolutions','workflow_history_notes','acid_visual_candidates')
         record = {key: a.get(key) for key in keys}
         record['pending_baseline_timestamps']=[item['timestamp'] for item in a.get('pending_baseline_candidates',())]
         record.update(recording_assignment(a))
@@ -3055,6 +3062,9 @@ class ContinuousMonitor(threading.Thread):
                     note = 'New rubbing overlaps previous acid; contamination possible.'
                     if note not in a['issues']:
                         a['issues'].append(note)
+        try:save_visual_evidence(self,a,record)
+        except (OSError,ValueError,cv2.error) as exc:
+            record.setdefault('acid_visual_evidence',{})['error']=str(exc)
         self._commit(record)
 
     def _commit(self, record):

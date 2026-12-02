@@ -41,8 +41,8 @@
     "stone-initialization-controls",
     "virtual-panel"
   ],
-  "result_sha256": "c2354ecf140af0ff0e4afbdaca3942e4377a7fc66367a510fbe477fc3eead036",
-  "source_migration_sha256": "71dd2885e88acf2ac6932a98b0bcf7fd97ea29456b6a4289a40cf1e7a6c07c35",
+  "result_sha256": "fa62727ebdecb0cec44e4b878eb9472fe240f1a8729feedf7f56be1356ab2916",
+  "source_migration_sha256": "aa3add1db7810dd488192596373eb49b3a43af379457ceb745c989020a6ba23e",
   "physical_hardware_validation": "PENDING - not inferred from replay",
   "backup_branch": "backup/pre-production-20261128"
 }

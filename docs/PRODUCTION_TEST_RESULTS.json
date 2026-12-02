@@ -196,34 +196,6 @@
     "log": "outputs/production-validation/recorded-source-ownership.log"
   },
   {
-    "check": "purity-diagnostics",
-    "status": "PASSED",
-    "seconds": 3.23,
-    "summary": "Ran 4 tests in 0.290s; OK",
-    "log": "outputs/production-validation/purity-diagnostics.log"
-  },
-  {
-    "check": "purity-regression",
-    "status": "PASSED",
-    "seconds": 247.85,
-    "summary": "Ran 607 tests in 245.281s; OK",
-    "log": "outputs/production-validation/purity-regression.log"
-  },
-  {
-    "check": "recording-activity-lifecycle",
-    "status": "PASSED",
-    "seconds": 4.08,
-    "summary": "Ran 62 tests in 1.880s; OK",
-    "log": "outputs/production-validation/recording-activity-lifecycle.log"
-  },
-  {
-    "check": "source-model-integrity",
-    "status": "PASSED",
-    "seconds": 8.34,
-    "summary": "",
-    "log": "outputs/production-validation/source-model-integrity.log"
-  },
-  {
     "check": "linked-replay",
     "status": "PASSED",
     "seconds": 26.15,
@@ -231,10 +203,38 @@
     "log": "outputs/production-validation/linked-replay.log"
   },
   {
+    "check": "purity-diagnostics",
+    "status": "PASSED",
+    "seconds": 3.56,
+    "summary": "Ran 4 tests in 0.273s; OK",
+    "log": "outputs/production-validation/purity-diagnostics.log"
+  },
+  {
+    "check": "purity-regression",
+    "status": "PASSED",
+    "seconds": 178.52,
+    "summary": "Ran 615 tests in 174.971s; OK",
+    "log": "outputs/production-validation/purity-regression.log"
+  },
+  {
+    "check": "recording-activity-lifecycle",
+    "status": "PASSED",
+    "seconds": 4.58,
+    "summary": "Ran 70 tests in 2.280s; OK",
+    "log": "outputs/production-validation/recording-activity-lifecycle.log"
+  },
+  {
+    "check": "source-model-integrity",
+    "status": "PASSED",
+    "seconds": 13.66,
+    "summary": "",
+    "log": "outputs/production-validation/source-model-integrity.log"
+  },
+  {
     "check": "publication-jobs",
     "status": "PASSED",
-    "seconds": 6.84,
-    "summary": "Ran 16 tests in 6.510s; OK",
+    "seconds": 6.8,
+    "summary": "Ran 16 tests in 6.478s; OK",
     "log": "outputs/production-validation/publication-jobs.log"
   }
 ]

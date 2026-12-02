@@ -32,9 +32,9 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 | controller-api | PASSED | 4.83 | Ran 23 tests in 4.219s; OK · outputs/production-validation/controller-api.log |
 | reset-replay | PASSED | 26.81 |  · outputs/production-validation/reset-replay.log |
 | recorded-source-ownership | PASSED | 0.12 | Ran 2 tests in 0.002s; OK · outputs/production-validation/recorded-source-ownership.log |
-| purity-diagnostics | PASSED | 3.23 | Ran 4 tests in 0.290s; OK · outputs/production-validation/purity-diagnostics.log |
-| purity-regression | PASSED | 247.85 | Ran 607 tests in 245.281s; OK · outputs/production-validation/purity-regression.log |
-| recording-activity-lifecycle | PASSED | 4.08 | Ran 62 tests in 1.880s; OK · outputs/production-validation/recording-activity-lifecycle.log |
-| source-model-integrity | PASSED | 8.34 |  · outputs/production-validation/source-model-integrity.log |
 | linked-replay | PASSED | 26.15 |  · outputs/production-validation/linked-replay.log |
-| publication-jobs | PASSED | 6.84 | Ran 16 tests in 6.510s; OK · outputs/production-validation/publication-jobs.log |
+| purity-diagnostics | PASSED | 3.56 | Ran 4 tests in 0.273s; OK · outputs/production-validation/purity-diagnostics.log |
+| purity-regression | PASSED | 178.52 | Ran 615 tests in 174.971s; OK · outputs/production-validation/purity-regression.log |
+| recording-activity-lifecycle | PASSED | 4.58 | Ran 70 tests in 2.280s; OK · outputs/production-validation/recording-activity-lifecycle.log |
+| source-model-integrity | PASSED | 13.66 |  · outputs/production-validation/source-model-integrity.log |
+| publication-jobs | PASSED | 6.8 | Ran 16 tests in 6.478s; OK · outputs/production-validation/publication-jobs.log |
