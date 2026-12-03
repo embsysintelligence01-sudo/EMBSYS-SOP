@@ -445,5 +445,9 @@ class RefinementTests(unittest.TestCase):
                 value['box_settings']=dict(margin_percent=25,pinch_px=40,hand='Any',gold_fallback=False)
                 value['tracks'][0]['box']=(285,85,315,115)
                 monitor.step(value)
-            self.assertEqual(101.1,active['baseline_at'])
+            # Unknown identity now starts a provisional reference immediately,
+            # rather than waiting for a later confirmed departure.
+            self.assertEqual(100.9,active['baseline_at'])
+            self.assertTrue(active['reference_provisional'])
+            self.assertEqual('PROVISIONAL_TRACKING_UNCERTAINTY',active['baseline_source'])
             self.assertIsNone(active['jewel_id'])

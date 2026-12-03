@@ -3,6 +3,10 @@
 This correction preserves the existing models, confidence thresholds, temporal
 classifier preprocessing, PDF theme, image panels and video links.
 
+Current production capture ordering is documented in
+[PROVISIONAL_REFERENCE_FLOW.md](PROVISIONAL_REFERENCE_FLOW.md). Saving a
+reference no longer waits for classification-validity checks described below.
+
 ## Operational behaviour
 
 Recording continues through uncertain rubbing, hand obstruction and missing

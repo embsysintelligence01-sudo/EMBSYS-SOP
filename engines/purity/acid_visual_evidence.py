@@ -13,7 +13,7 @@ def retain_candidate(attempt,timestamp,detections):
     if box.shape!=(4,) or not np.isfinite(box).all() or np.any(box[2:]<=box[:2]):return
     attempt.setdefault('possible_acid_first_at',float(timestamp))
     candidates=attempt.setdefault('acid_visual_candidates',[])
-    boundary=attempt.get('post_rub_at') or attempt['started']
+    boundary=attempt.get('acid_monitoring_started_at') or attempt.get('post_rub_at') or attempt['started']
     match=next((c for c in candidates if box_iou(c['bbox'],box)>=.2),None)
     if match is not None and not (match['timestamp']<boundary<=timestamp):return
     if match is not None:candidates.remove(match)
@@ -25,6 +25,7 @@ def retain_candidate(attempt,timestamp,detections):
     if windows<4:
         attempt['visual_reaction_until']=max(attempt.get('visual_reaction_until',0),timestamp+5)
         attempt['visual_windows_started']=windows+1
+    return candidates[-1]
 
 
 def save_visual_evidence(monitor,attempt,record):
@@ -39,11 +40,15 @@ def save_visual_evidence(monitor,attempt,record):
             if event.get('detections'):
                 best=max(event['detections'],key=lambda d:d.get('confidence',0))
                 candidates.append(dict(timestamp=event['timestamp'],bbox=best['bbox'],confidence=best.get('confidence',0)))
+    sources={c['timestamp']:c.get('source_image') for c in (attempt.get('acid_visual_candidates') or ()) if c.get('source_image')}
+    for candidate in candidates:
+        if candidate['timestamp'] in sources:candidate['source_image']=sources[candidate['timestamp']]
     resolved=resolved_candidate_times(attempt)
     candidates=[c for c in candidates if attempt['started']<=c['timestamp']<=attempt['finished']]
     if not candidates:return
-    boundary=attempt.get('post_rub_at') or attempt.get('post_rub_contact_at') or attempt['started']
-    candidate=min(candidates,key=lambda c:(c['timestamp'] in resolved,c['timestamp']<boundary,c['timestamp']))
+    boundary=attempt.get('acid_monitoring_started_at') or attempt.get('post_rub_at') or attempt.get('post_rub_contact_at') or attempt['started']
+    candidate=min(candidates,key=lambda c:(not bool(c.get('source_image')),c['timestamp'] in resolved,
+                                           c['timestamp']<boundary,c['timestamp']))
     start=candidate['timestamp'];target=start+5;end=min(target,attempt['finished'])
     data=dict(verification='UNVERIFIED',source='EXISTING_ACID_DETECTOR_AND_RECORDER',
               detector_timestamp=start,detector_bbox=list(candidate['bbox']),
@@ -53,9 +58,15 @@ def save_visual_evidence(monitor,attempt,record):
         'RESOLVED_NO_VISIBLE_PATCH' if start in resolved else 'UNVERIFIED_CANDIDATE')
     record['acid_visual_evidence']=data
     entries=monitor.journal.between(start,end)
-    if not entries or abs(entries[0]['timestamp']-start)>.001:
+    source_image=candidate.get('source_image')
+    first=cv2.imread(source_image) if source_image else None
+    sampled_source=bool(entries and abs(entries[0]['timestamp']-start)<=.001)
+    if first is None and not sampled_source:
         data['error']='EXACT_DETECTOR_SOURCE_FRAME_UNAVAILABLE';return
-    first=monitor.journal.read(entries[0]);last=monitor.journal.read(entries[-1])
+    if first is None:first=monitor.journal.read(entries[0])
+    last=monitor.journal.read(entries[-1]) if entries else first
+    last_timestamp=entries[-1]['timestamp'] if entries else start
+    data['source_frame_origin']='PRESERVED_DETECTOR_INPUT' if source_image else 'SAMPLED_RECORDER'
     height,width=first.shape[:2]
     bounds=np.asarray(candidate['bbox'],float)
     if bounds.shape!=(4,) or not np.isfinite(bounds).all():
@@ -76,17 +87,17 @@ def save_visual_evidence(monitor,attempt,record):
     fill('acid_detection_image',monitor._picture(attempt['directory'],'acid_candidate_location',annotated))
     fill('acid_placement_timestamp',start)
     fill('reaction_first_image',monitor._picture(attempt['directory'],'acid_candidate_initial',first[cy1:cy2,cx1:cx2]))
-    fill('reaction_first_timestamp',entries[0]['timestamp'])
+    fill('reaction_first_timestamp',start)
     if last.shape[:2]==first.shape[:2]:
         fill('acid_image',monitor._picture(attempt['directory'],'acid_candidate_after',last[cy1:cy2,cx1:cx2]))
-        fill('reaction_last_timestamp',entries[-1]['timestamp'])
+        fill('reaction_last_timestamp',last_timestamp)
     else:data['error']='REACTION_CAMERA_SHAPE_CHANGED'
     # Keep the raw source separate from the explicitly annotated display.
     data['raw_source_image']=monitor._picture(attempt['directory'],'acid_candidate_raw_source',first)
-    data.update(first_timestamp=entries[0]['timestamp'],last_timestamp=entries[-1]['timestamp'],
-                observed_seconds=entries[-1]['timestamp']-start,frames=len(entries),
+    data.update(first_timestamp=start,last_timestamp=last_timestamp,
+                observed_seconds=last_timestamp-start,frames=len(entries)+(not sampled_source),
                 window_status='TARGET_TIME_REACHED' if attempt['finished']>=target and
-                target-entries[-1]['timestamp']<=.35 else 'PARTIAL_WINDOW')
+                target-last_timestamp<=.35 else 'PARTIAL_WINDOW')
     clip=monitor.journal.clip(max(attempt['started'],start-2),end,
                               attempt['directory']/'acid_candidate_observation.avi')
     record['acid_candidate_clip']=clip

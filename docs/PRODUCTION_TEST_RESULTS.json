@@ -196,45 +196,45 @@
     "log": "outputs/production-validation/recorded-source-ownership.log"
   },
   {
-    "check": "linked-replay",
-    "status": "PASSED",
-    "seconds": 26.15,
-    "summary": "",
-    "log": "outputs/production-validation/linked-replay.log"
-  },
-  {
     "check": "purity-diagnostics",
     "status": "PASSED",
-    "seconds": 3.56,
-    "summary": "Ran 4 tests in 0.273s; OK",
+    "seconds": 4.08,
+    "summary": "Ran 4 tests in 0.260s; OK",
     "log": "outputs/production-validation/purity-diagnostics.log"
   },
   {
     "check": "purity-regression",
     "status": "PASSED",
-    "seconds": 178.52,
-    "summary": "Ran 615 tests in 174.971s; OK",
+    "seconds": 173.48,
+    "summary": "Ran 625 tests in 170.555s; OK",
     "log": "outputs/production-validation/purity-regression.log"
   },
   {
     "check": "recording-activity-lifecycle",
     "status": "PASSED",
-    "seconds": 4.58,
-    "summary": "Ran 70 tests in 2.280s; OK",
+    "seconds": 4.53,
+    "summary": "Ran 81 tests in 2.185s; OK",
     "log": "outputs/production-validation/recording-activity-lifecycle.log"
   },
   {
     "check": "source-model-integrity",
     "status": "PASSED",
-    "seconds": 13.66,
+    "seconds": 10.29,
     "summary": "",
     "log": "outputs/production-validation/source-model-integrity.log"
   },
   {
+    "check": "linked-replay",
+    "status": "PASSED",
+    "seconds": 26.69,
+    "summary": "",
+    "log": "outputs/production-validation/linked-replay.log"
+  },
+  {
     "check": "publication-jobs",
     "status": "PASSED",
-    "seconds": 6.8,
-    "summary": "Ran 16 tests in 6.478s; OK",
+    "seconds": 5.63,
+    "summary": "Ran 16 tests in 5.387s; OK",
     "log": "outputs/production-validation/publication-jobs.log"
   }
 ]

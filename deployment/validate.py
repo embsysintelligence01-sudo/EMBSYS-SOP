@@ -154,7 +154,7 @@ def main():
             "recording-activity-lifecycle",
             "purity",
             ROOT,
-            ["-m", "unittest", "test_activity_lifecycle", "test_pickup_episode_recovery", "test_acid_baseline_handoff", "test_acid_visual_evidence", "test_baseline_timing",
+            ["-m", "unittest", "test_activity_lifecycle", "test_pickup_episode_recovery", "test_acid_baseline_handoff", "test_acid_visual_evidence", "test_nonblocking_reference", "test_baseline_timing",
              "test_rub_completion", "test_contact_gate"],
             [JEWEL / "tests", JEWEL, PACKET, ROOT],
         ),

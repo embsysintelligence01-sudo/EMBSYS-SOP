@@ -335,6 +335,7 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         if r.get('performance_timings'):details.append('Processing seconds and counts: '+str(r['performance_timings']))
         if r.get('sop_review_status'):details.append('SOP evidence status: '+r['sop_review_status'])
         if r.get('baseline_source'):details.append('Acid baseline source: '+r['baseline_source'])
+        if r.get('reference_status'):details.append('Reference capture: '+r['reference_status']+'; classification validity is checked separately.')
         if r.get('baseline_history'):details.append('Baseline capture/recovery history: '+str(r['baseline_history']))
         if r.get('recording_assignment')=='PROVISIONAL':
             details.append('Recording association: '+recording_label(r)+'; confirmed jewel ID remains unassigned.')

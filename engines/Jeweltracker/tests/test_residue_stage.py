@@ -84,10 +84,11 @@ class ResidueStageTests(unittest.TestCase):
         state=dict(phase='REACTION',jewel_id=1)
         initial=dict(detected=True,bbox=(310,210,350,250),confidence=.95)
         vis=draw_workflow(base.copy(),state,acid=initial)
-        self.assertFalse(np.any(vis[210:251,310:351]))
+        self.assertFalse(np.any(vis[214:247,314:347]))
+        self.assertTrue(np.any(vis[210:251,310:313]))  # Location outline, not a measured/filled area.
         initial['area_status']='ESTIMATED_PERSISTENT_FOOTPRINT'
         vis=draw_workflow(base.copy(),state,acid=initial)
-        self.assertFalse(np.any(vis[210:251,310:351]))
+        self.assertFalse(np.any(vis[214:247,314:347]))
 
     def test_unavailable_area_report_has_no_small_cyan_fallback(self):
         with monitor_case() as (m,events):

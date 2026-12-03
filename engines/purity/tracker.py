@@ -970,7 +970,7 @@ class Worker(QtCore.QThread):
                     if tr is not None:
                         tr.acid_roi_mask, tr.acid_roi_stone = payload['mask'], payload['stone']
                 if kind == 'mask':
-                    self._close_stone_contact()
+                    if not payload.get('nonblocking_reference'):self._close_stone_contact()
                     if tr is not None:
                         tr.new_rub_img = payload['photo']
             elif kind == 'clear_mask':
@@ -986,7 +986,7 @@ class Worker(QtCore.QThread):
                 if kind in ('acid_detection', 'acid_area'):
                     self.continuous_acid = dict(payload)
                 elif kind == 'baseline':
-                    self._close_stone_contact()
+                    if not payload.get('nonblocking_reference'):self._close_stone_contact()
                     if tr is not None:
                         tr.acid_crop = payload['photo']
             elif kind == 'captured':
@@ -2799,6 +2799,10 @@ class MainWindow(QtWidgets.QWidget):
                     'VISUALLY_CLEARED':'Previous acid visually cleared; chemical cleanliness is not measured.',
                     'NO_PREVIOUS_ACID':'Clear stone check: no previous acid recorded.'}
             self.acid_instruction.setText(labels.get(payload['status'],payload['status']))
+        elif kind == 'baseline':
+            self.before_instruction.setText('Reference: CAPTURED'+(' — PROVISIONAL; rubbing end unconfirmed' if payload.get('reference_provisional') else ' — jewellery departure observed'))
+            self.before_preview.setPixmap(QtGui.QPixmap.fromImage(to_qimage(payload['photo'])).scaled(
+                360,140,QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation))
         elif kind == 'reference':
             self.before_instruction.setText('Before stone: CAPTURED '+time.strftime('%H:%M:%S', time.localtime(payload['timestamp'])))
             self.before_preview.setPixmap(QtGui.QPixmap.fromImage(to_qimage(payload['photo'])).scaled(

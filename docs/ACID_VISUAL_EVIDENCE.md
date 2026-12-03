@@ -14,7 +14,10 @@ do not continually refresh an activity's recording deadline. A new region or
 observed post-rubbing phase can protect a five-second recording window, with at
 most four such extensions per activity. Explicit STOP still saves partial work.
 
-Finalization reads the detector's exact original source from the recording. It
+New detector callbacks preserve the actual input frame in a bounded four-slot
+working cache. Finalization uses that preserved source at its original timestamp;
+an exact matching recorder sample remains the fallback. It never substitutes a
+nearby frame while retaining another frame's detection timestamp. It
 saves an annotated location image, a separate unannotated source image, an
 initial crop and the latest available crop at or before source time plus five
 seconds. Crops use the existing 45% detector-box padding in a fixed camera

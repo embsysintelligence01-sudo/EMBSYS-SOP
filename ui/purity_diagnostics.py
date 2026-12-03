@@ -13,6 +13,7 @@ class PurityView:
         self.seen = {}
         self.log_sequence = 0
         self.stones = {}
+        self.reference_provisional=False
         window.hand_model_status.setText("Hand model: waiting for worker status")
 
     def picture(self, label, image, maximum=(360, 150)):
@@ -24,6 +25,7 @@ class PurityView:
             )
 
     def stone_picture(self, kind, payload):
+        if kind=='baseline':self.reference_provisional=bool(payload.get('reference_provisional'))
         image = decode_image(payload.get("image"))
         if image is not None:
             self.stones[kind] = (image, payload.get("timestamp", 0))
@@ -45,6 +47,8 @@ class PurityView:
                 + time.strftime("%H:%M:%S", time.localtime(timestamp))
             )
         painter.end()
+        if 'baseline' in self.stones and self.reference_provisional:
+            labels.append('PROVISIONAL — rubbing end unconfirmed')
         self.window.before_preview.setPixmap(
             canvas.scaled(
                 480, 140, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation
@@ -89,6 +93,7 @@ class PurityView:
         elif kind in ("reference", "baseline"):
             self.stone_picture(kind, p)
         elif kind == "begin":
+            self.reference_provisional=False
             w.contact_preview.clear()
             w.rub_preview.clear()
             self.stones.pop("baseline", None)

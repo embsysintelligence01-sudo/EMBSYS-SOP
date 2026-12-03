@@ -42,6 +42,9 @@ class PurityDiagnosticsTests(unittest.TestCase):
             self.assertIn('Acid detected',window.acid_instruction.text())
             self.assertIn('gold/non-gold classification unavailable',window.acid_instruction.text())
             self.assertIn('Baseline not validated',window.acid_instruction.text())
+            image=np.zeros((80,80,3),np.uint8)
+            view.event(dict(kind='baseline',image=image_payload(image),timestamp=100,reference_provisional=True))
+            self.assertIn('PROVISIONAL',window.before_instruction.text())
             self.assertIsNone(window.worker)
         finally:window.close()
 

@@ -97,6 +97,8 @@ class PurityDiagnostics:
                 "pending",
                 "detected",
                 "provisional",
+                "reference_provisional",
+                "nonblocking_reference",
                 "waiting_for_baseline",
                 "contamination_possible",
                 "capture_complete",
