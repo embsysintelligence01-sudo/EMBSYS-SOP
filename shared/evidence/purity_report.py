@@ -319,6 +319,16 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         lines(39,760,reason,width=113,size=7,limit=2)
         if not simple_output:link('Original clips / exact evidence in appendix',r.get('record_path'),39,790)
         footer()
+    for r in tests:
+        original=r.get('initial_reference') or {};comparison=r.get('validated_baseline') or {}
+        if r.get('compact_report') or not original.get('image') or not comparison.get('image'):continue
+        header(recording_label(r)+' | Reference Evidence','Original capture and independently validated classifier comparison')
+        panel(28,130,264,280,'Original reference',original['image'],when(original.get('timestamp')),
+              status='PROVISIONAL' if original.get('provisional') else 'ORIGINAL CAPTURE')
+        panel(304,130,264,280,'Post-rubbing comparison',comparison['image'],when(comparison.get('timestamp')),
+              status='VALIDATED COMPARISON',verified=True)
+        lines(28,435,'Original reference retained for audit. Comparison validated after observed rubbing departure and before the acid event; this is not verification of fresh application or jewellery purity.',width=112,size=9,limit=4)
+        footer()
     # Full reasons/timestamps are never silently truncated to fit a visual card.
     for r in tests:
         if r.get('compact_report'):continue

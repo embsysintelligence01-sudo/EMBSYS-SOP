@@ -2800,7 +2800,8 @@ class MainWindow(QtWidgets.QWidget):
                     'NO_PREVIOUS_ACID':'Clear stone check: no previous acid recorded.'}
             self.acid_instruction.setText(labels.get(payload['status'],payload['status']))
         elif kind == 'baseline':
-            self.before_instruction.setText('Reference: CAPTURED'+(' — PROVISIONAL; rubbing end unconfirmed' if payload.get('reference_provisional') else ' — jewellery departure observed'))
+            self.before_instruction.setText('Post-rubbing comparison: VALIDATED — original reference retained' if payload.get('comparison_validated') else
+                'Reference: CAPTURED'+(' — PROVISIONAL; rubbing end unconfirmed' if payload.get('reference_provisional') else ' — jewellery departure observed'))
             self.before_preview.setPixmap(QtGui.QPixmap.fromImage(to_qimage(payload['photo'])).scaled(
                 360,140,QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation))
         elif kind == 'reference':

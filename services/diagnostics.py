@@ -98,6 +98,7 @@ class PurityDiagnostics:
                 "detected",
                 "provisional",
                 "reference_provisional",
+                "comparison_validated",
                 "nonblocking_reference",
                 "waiting_for_baseline",
                 "contamination_possible",
