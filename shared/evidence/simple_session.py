@@ -9,44 +9,38 @@ import json
 import os
 import shutil
 
-from compact_evidence import media_info, run_encoder
+from compact_evidence import media_info, run_encoder, ArchiveReviewRequired
 from evidence_archive import (RetentionPolicy, SessionGuard, checked_local, digest,
                               durable_json, encoder_available, report_guard,
                               sync_directory, tree_bytes, validate_pdf)
 
 
 def encode_budgeted(source, output, budget, policy, exe):
-    """Two-pass MPEG-4/Xvid AVI for Ubuntu playback, retaining frame and duration."""
+    """Single-pass MPEG-4/Xvid AVI; never use the fragile low-rate pass-2 path."""
     info = media_info(source)
     if budget < 50_000:
-        raise OSError('PDF leaves insufficient space for both clips; originals retained')
+        raise ArchiveReviewRequired('PDF leaves insufficient space for both clips; originals retained')
     scale = min(1., 1280 / max(info['width'], info['height']))
     width = max(2, int(info['width'] * scale) // 2 * 2)
     height = max(2, int(info['height'] * scale) // 2 * 2)
     fps = min(10., info['fps'])
     filters = f'scale={width}:{height}:flags=lanczos,setsar=1,fps={fps:.9f}'
     bitrate = int(budget * .92 * 8 / info['duration_seconds'])
-    log = str(output) + '.pass'
-    try:
-        for _ in range(3):
-            for pass_number in (1, 2):
-                run_encoder([exe, '-nostdin', '-v', 'error', '-y', '-threads', '1',
-                    '-i', str(source), '-an', '-vf', filters, '-c:v', 'mpeg4',
-                    '-b:v', str(bitrate),
-                    '-threads', str(policy.encoder_threads), '-filter_threads', '1',
-                    '-pix_fmt', 'yuv420p', '-pass', str(pass_number), '-passlogfile', log,
-                    *(['-f', 'null', os.devnull] if pass_number == 1 else
-                      ['-vtag', 'XVID', '-f', 'avi', str(output)])])
-            encoded = media_info(output)  # Decode the entire output before accepting it.
-            if abs(encoded['duration_seconds'] - info['duration_seconds']) > max(.25, 2 / fps):
-                raise OSError('Compressed clip duration changed; originals retained')
-            if output.stat().st_size <= budget:
-                return
-            bitrate = int(bitrate * budget / output.stat().st_size * .9)
-        raise OSError('Clip could not fit its size budget; originals retained')
-    finally:
-        for path in output.parent.glob(output.name + '.pass*'):
-            path.unlink()
+    for _ in range(3):
+        run_encoder([exe, '-nostdin', '-v', 'error', '-y', '-threads', '1',
+            '-i', str(source), '-an', '-vf', filters, '-c:v', 'mpeg4',
+            '-b:v', str(max(1,bitrate)),
+            '-threads', str(policy.encoder_threads), '-filter_threads', '1',
+            '-pix_fmt', 'yuv420p', '-vtag', 'XVID', '-f', 'avi', str(output)])
+        encoded = media_info(output)  # Decode the entire output before accepting it.
+        if abs(encoded['duration_seconds'] - info['duration_seconds']) > max(.25, 2 / fps):
+            raise ArchiveReviewRequired('Compressed clip duration changed; originals retained')
+        if output.stat().st_size <= budget:
+            return
+        # MPEG-4 can substantially overshoot at low rates. Leave enough room
+        # for intra frames and AVI overhead on the next bounded attempt.
+        bitrate = int(bitrate * budget / output.stat().st_size * .75)
+    raise ArchiveReviewRequired(f'Complete clip exceeds {budget} byte budget at the existing archive resolution; originals retained')
 
 
 def _validate_files(root, commit, stage=None):
@@ -146,14 +140,20 @@ def finalize_simple_session(directory, policy=None, session_guard=None):
                 if counts[jid] > 1:
                     folder /= f'test_{seen[jid]}'
                 (stage / folder).mkdir(parents=True)
+                source_paths={key:checked_local(root,record[key]['path'])
+                              for key in ('rubbing_clip','acid_clip')
+                              if record.get(key) and record[key].get('path')}
+                shared_activity=len(source_paths)==2 and len(set(source_paths.values()))==1
                 for key, filename in (('rubbing_clip', 'rubbing.avi'), ('acid_clip', 'acid.avi')):
                     metadata = record.get(key)
                     if not metadata or not metadata.get('path'):
                         raise ValueError(f'{group} has no {key}; originals retained')
                     source = checked_local(root, metadata['path'])
+                    if shared_activity:filename='activity.avi'
                     relative = folder / filename
-                    duration = media_info(source)['duration_seconds']
-                    clips[group].append((source, relative, duration))
+                    if not any(item[1]==relative for item in clips[group]):
+                        duration = media_info(source)['duration_seconds']
+                        clips[group].append((source, relative, duration))
                     record[key] = dict(metadata, path=str(root / relative))
                 record.pop('acid_candidate_clip', None)
 

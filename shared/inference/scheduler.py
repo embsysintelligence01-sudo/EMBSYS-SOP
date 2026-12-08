@@ -75,21 +75,34 @@ class LatestPreview:
     tracking/model lock. Expired overlays cannot present old boxes as live.
     """
 
-    def __init__(self, max_age=0.3):
+    def __init__(self, max_age=0.3, history_age=0.):
         self.max_age = max_age
+        self.history_age=history_age
+        self.history_boxes=()
+        self.last_display_status='UNAVAILABLE'
+        self.delayed=False
+        self.recovery_observations=0
+        self.recovery_source=None
         self.lock = threading.Lock()
         self.overlay = None
         self.scaled_overlay = None
 
-    def publish(self, image, captured_at):
+    def publish(self, image, captured_at, boxes=()):
         mask = cv2.bitwise_not(cv2.inRange(image, (0, 0, 0), (0, 0, 0)))
         with self.lock:
             self.overlay = (image, mask, captured_at)
+            self.history_boxes=tuple((str(item[0]),tuple(float(v) for v in item[1]),
+                float(item[2]) if len(item)>2 else captured_at) for item in boxes)
             self.scaled_overlay = None
 
     def clear(self):
         with self.lock:
             self.overlay = None
+            self.history_boxes=()
+            self.last_display_status='UNAVAILABLE'
+            self.delayed=False
+            self.recovery_observations=0
+            self.recovery_source=None
             self.scaled_overlay = None
 
     def render(self, frame, captured_at, source_shape=None):
@@ -101,12 +114,43 @@ class LatestPreview:
         with self.lock:
             overlay = self.overlay
             scaled = self.scaled_overlay
+            boxes=self.history_boxes
+        self.last_display_status='UNAVAILABLE'
         if overlay is not None:
             image, mask, ts = overlay
-            if not 0 <= captured_at - ts <= self.max_age:
-                return frame
             if source_shape is not None and tuple(image.shape[:2]) != tuple(source_shape[:2]):
                 return frame
+            age=captured_at-ts
+            # Display-only hysteresis prevents colour/label flashing when
+            # inference times oscillate around the expiry boundary. Recovery
+            # requires two distinct, promptly delivered model observations.
+            if boxes and self.history_age>0 and age>self.max_age:
+                self.delayed=True;self.recovery_observations=0
+            if self.delayed and self.recovery_source!=ts:
+                self.recovery_source=ts
+                self.recovery_observations=(self.recovery_observations+1 if 0<=age<=self.max_age*.5 else 0)
+                if self.recovery_observations>=2:self.delayed=False
+            if not 0<=age<=self.max_age or self.delayed:
+                # Only neutral historical jewellery outlines may persist. Old
+                # acid masks, alerts, timers and pinch states are never held.
+                if boxes and 0<=age<=self.history_age and source_shape is not None:
+                    self.last_display_status='HISTORICAL'
+                    sx,sy=frame.shape[1]/image.shape[1],frame.shape[0]/image.shape[0]
+                    for label,box,observed_at in boxes:
+                        if not 0<=captured_at-observed_at<=self.history_age:continue
+                        x1,y1,x2,y2=(round(box[0]*sx),round(box[1]*sy),round(box[2]*sx),round(box[3]*sy))
+                        color=(160,160,160)
+                        for x in range(x1,x2,14):
+                            cv2.line(frame,(x,y1),(min(x+7,x2),y1),color,1)
+                            cv2.line(frame,(x,y2),(min(x+7,x2),y2),color,1)
+                        for y in range(y1,y2,14):
+                            cv2.line(frame,(x1,y),(x1,min(y+7,y2)),color,1)
+                            cv2.line(frame,(x2,y),(x2,min(y+7,y2)),color,1)
+                        cv2.putText(frame,label+' last observed',(max(0,x1),max(14,y1-5)),
+                                    cv2.FONT_HERSHEY_SIMPLEX,.45,color,1,cv2.LINE_AA)
+                else:self.last_display_status='EXPIRED'
+                return frame
+            self.last_display_status='FRESH'
             if image.shape != frame.shape:
                 if source_shape is None:
                     return frame

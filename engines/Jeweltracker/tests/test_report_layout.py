@@ -1,4 +1,6 @@
 import tempfile
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -11,13 +13,37 @@ import numpy as np
 
 
 class ReportLayoutTests(unittest.TestCase):
+    def test_empty_or_corrupt_images_leave_explicit_gaps_without_pillow_open(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);photo=root/'damaged.jpg';photo.write_bytes(b'')
+            output=root/'report.pdf';spy=Mock(wraps=Canvas(str(output)))
+            with patch('audit_report.canvas.Canvas',return_value=spy), \
+                 patch('PIL.Image.open',side_effect=AssertionError('must not invoke HEIF fallback')):
+                render_report(output,root,[dict(id=1,image=str(photo))],
+                    [dict(jewel_id=1,acid_detection_image=str(photo))],[],lambda p:'Unavailable')
+            strings=' '.join(call.args[2] for call in spy.drawString.call_args_list)
+            self.assertIn('Evidence image unreadable',strings)
+            self.assertEqual(b'',photo.read_bytes())
+            self.assertTrue(output.read_bytes().startswith(b'%PDF'))
+
+    @unittest.skipUnless(shutil.which('pdftotext'),'pdftotext required')
+    def test_oversized_audit_row_spans_pages_without_losing_tail(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);output=root/'report.pdf'
+            text=' '.join('evidence-token-'+str(i) for i in range(2000))+' END-OF-LONG-ROW'
+            spy=Mock(wraps=Canvas(str(output)))
+            with patch('audit_report.canvas.Canvas',return_value=spy):
+                render_report(output,root,[dict(id=1)],
+                    [dict(jewel_id=1,classification_roi_source=text)],[],lambda p:'Unavailable')
+            self.assertGreater(spy.showPage.call_count,3)
+            self.assertIn('END-OF-LONG-ROW',subprocess.check_output(['pdftotext',str(output),'-'],text=True))
+
     def test_provisional_recording_embeds_candidate_photo_without_assigning_identity(self):
-        from reportlab.lib.utils import ImageReader
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);photo=root/'J2.jpg'
             cv2.imwrite(str(photo),np.full((40,40,3),(30,150,220),np.uint8))
             record=dict(jewel_id=None,recording_candidate_id=2,recording_assignment='PROVISIONAL')
-            with patch('audit_report.ImageReader',wraps=ImageReader) as images:
+            with patch('audit_report.cv2.imread',wraps=cv2.imread) as images:
                 render_report(root/'report.pdf',root,[dict(id=2,image=str(photo))],[record],[],lambda p:'Unavailable')
             self.assertGreaterEqual(sum(call.args[0]==str(photo) for call in images.call_args_list),2)
             self.assertIsNone(record['jewel_id'])

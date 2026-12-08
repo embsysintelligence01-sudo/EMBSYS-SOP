@@ -2,6 +2,7 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
+from io import BytesIO
 import textwrap
 from xml.sax.saxutils import escape
 from reportlab.platypus import Table, TableStyle, Paragraph
@@ -10,6 +11,8 @@ from reportlab.pdfgen import canvas
 from reportlab.lib.colors import HexColor, white
 from reportlab.lib.utils import ImageReader
 from reportlab.lib.pagesizes import A4
+import cv2
+from PIL import Image
 from engines.purity.result_status import material_result_text
 
 NAVY=HexColor('#0c1c2b');TEAL=HexColor('#008b8b');INK=HexColor('#243546')
@@ -123,6 +126,15 @@ def event_rows(r):
                          'Five-second clock continued; obstructed frames checked separately'])
         for event in r.get('reaction_rejected_frames',[]):
             rows.append(['Reaction frame excluded',when(event.get('timestamp')),'-','-',str(event.get('reason','Visibility uncertain'))])
+    elif (r.get('multi_region') or {}).get('mode')=='Multi-Region Logic':
+        regional=r['multi_region'].get('acid_tests',[])
+        for test in regional:
+            if test.get('merged_into'):continue
+            at=test.get('application_at');end=test.get('reaction_end')
+            rows.append(['Acid test '+test['acid_test_id'],when(at),when(end),
+                         'Verified application' if at is not None else 'Unverified candidate',
+                         test['classification_status']+'; '+'; '.join(test.get('classification_blockers',[]))])
+        if not regional:rows.append(['Acid detection','-','-','No verified tests','Rubbing evidence is reported independently'])
     else:
         rows.append(['Acid application','-','-','Not confirmed','No verified application onset; reaction not started'])
     for event in r.get('acid_candidate_events',[]):
@@ -175,7 +187,7 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
                              splitLongWords=True)
         cells=[[Paragraph(escape(str(value)).replace('\n','<br/>'),style) for value in row]
                for row in [headings]+rows]
-        table=Table(cells,colWidths=widths,repeatRows=1,hAlign='LEFT')
+        table=Table(cells,colWidths=widths,repeatRows=1,hAlign='LEFT',splitInRow=1)
         table.setStyle(TableStyle([
             ('BACKGROUND',(0,0),(-1,0),BORDER),('ROWBACKGROUNDS',(0,1),(-1,-1),[white,PALE]),
             ('VALIGN',(0,0),(-1,-1),'TOP'),('GRID',(0,0),(-1,-1),.4,BORDER),
@@ -198,12 +210,24 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         return y
     def picture(p,x,y,w,h,missing='Evidence not captured'):
         if p and resolve(p).is_file():
-            reader=ImageReader(str(resolve(p)));iw,ih=reader.getSize();scale=min(w/iw,h/ih)
-            rw,rh=iw*scale,ih*scale
-            c.drawImage(reader,x+(w-rw)/2,H-y-h+(h-rh)/2,width=rw,height=rh,mask='auto')
-        else:
-            c.setFillColor(PALE);c.rect(x,H-y-h,w,h,fill=1,stroke=0)
-            lines(x+9,y+h/2,missing,width=max(20,int(w/4.5)),size=9,limit=4)
+            # Decode explicitly: Ultralytics patches PIL.Image.open with a HEIF
+            # dependency fallback even for corrupt JPEGs. A missing photograph
+            # must remain an evidence gap, never abort the remaining report.
+            image=cv2.imread(str(resolve(p)),cv2.IMREAD_COLOR)
+            if image is not None:
+                image=Image.fromarray(cv2.cvtColor(image,cv2.COLOR_BGR2RGB))
+                image.thumbnail((max(1,round(w*2)),max(1,round(h*2))))
+                # Embed display-sized JPEGs rather than full-resolution RGB
+                # streams; originals and classifier crops stay untouched.
+                payload=BytesIO();image.save(payload,format='JPEG',quality=95)
+                payload.seek(0)
+                reader=ImageReader(payload);iw,ih=reader.getSize();scale=min(w/iw,h/ih)
+                rw,rh=iw*scale,ih*scale
+                c.drawImage(reader,x+(w-rw)/2,H-y-h+(h-rh)/2,width=rw,height=rh,mask='auto')
+                return
+            missing='Evidence image unreadable; original retained'
+        c.setFillColor(PALE);c.rect(x,H-y-h,w,h,fill=1,stroke=0)
+        lines(x+9,y+h/2,missing,width=max(20,int(w/4.5)),size=9,limit=4)
     def panel(x,y,w,h,title,p,caption,second=None,status=None,verified=False):
         box(x,y,w,h)
         text(x+11,y+20,title,11,INK,True)
@@ -235,7 +259,12 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
             text(x+8,y+16,label+' unavailable',7,AMBER)
     header('Gold Loan SOP | Session Audit','Actual session evidence | Material prediction and process verification are separate')
     completed=sum(bool(r.get('capture_complete') or (r.get('acid_visual_evidence') or {}).get('fallback_fields')) for r in tests)
-    summary=[('JEWELS',len(jewels)),('TEST CYCLES',len(tests)),('ACID CAPTURES',completed)]
+    has_multi=any((r.get('multi_region') or {}).get('mode')=='Multi-Region Logic' for r in tests)
+    applications=sum((r['multi_region']['acid_application_count']
+                      if (r.get('multi_region') or {}).get('mode')=='Multi-Region Logic'
+                      else int(r.get('acid_onset') is not None)) for r in tests)
+    summary=[('JEWELS',len(jewels)),('TEST CYCLES',len(tests)),
+             ('VERIFIED ACID TESTS',applications) if has_multi else ('ACID CAPTURES',completed)]
     card_width=(W-56-20)/3
     for i,(label,value) in enumerate(summary):
         x=28+i*(card_width+10);box(x,124,card_width,61,PALE);text(x+10,143,label,8);text(x+10,171,value,22,TEAL,True)
@@ -252,7 +281,10 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         text(40,y+19,f"J{r['recording_candidate_id']}?" if provisional else jid,12,TEAL,True)
         picture(recording_photo(r,by_id),76,y+7,48,47,'No photo')
         text(135,y+19,audit_outcome(r)+(' | PROVISIONAL RECORDING' if provisional else ''),9 if provisional else 10,INK,True)
-        lines(135,y+36,'Acid model: '+material_result_text(r,prediction_text),width=53,size=8,limit=3)
+        multi=r.get('multi_region')
+        material=('Multi-region: '+multi['result_status'] if multi and multi['mode']=='Multi-Region Logic'
+                  else 'Acid model: '+material_result_text(r,prediction_text))
+        lines(135,y+36,material,width=53,size=8,limit=3)
         lines(135,y+62,'Contact: '+r.get('rubbing_contact_status','Not observed')+' | Mask: '+r.get('mask_evidence_status','Not established'),width=60,size=7,limit=2)
         text(40,y+90,'Start: '+when(r.get('started'))+' | End: '+when(r.get('finished'))+' IST',8)
         clip_button('rubbing',r.get('rubbing_clip'),W-160,y+13)
@@ -275,6 +307,7 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
     footer()
     for r in tests:
         if r.get('compact_report'):continue  # Full evidence is embedded in its immutable jewel PDF.
+        if (r.get('multi_region') or {}).get('mode')=='Multi-Region Logic':continue
         jid=recording_label(r)
         header(jid+' | Rubbing and Acid Evidence','Start: '+when(r.get('started'))+' | End: '+when(r.get('finished'))+' IST | '+audit_outcome(r))
         picture(recording_photo(r,by_id),28,118,65,66,'No original image')
@@ -320,6 +353,84 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         if not simple_output:link('Original clips / exact evidence in appendix',r.get('record_path'),39,790)
         footer()
     for r in tests:
+        multi=r.get('multi_region')
+        if not multi or r.get('compact_report'):continue
+        jid=recording_label(r)
+        header(jid+' | Multiple Acid Tests',multi['mode']+' | '+multi['result_status'])
+        y=audit_table(['Rub ID','First observed','Last observed','Baseline / rub verification'],[
+            [rub['rub_id'],when(rub['created_at']),when(rub['last_seen']),
+             rub['baseline_status']+' / '+rub.get('verification','UNVERIFIED')]
+            for rub in multi['rubbed_regions']], [65,110,110,W-341],130,jid+' | Rubbed Regions')
+        y=audit_table(['Acid Test ID / Rub IDs','Application','Reaction end','Classification / uncertainty'],[
+            [test['acid_test_id']+' / '+', '.join(test['rub_ids']),when(test['application_at']),
+             when(test['reaction_end']),test['classification_status']+'; '+
+             '; '.join(test.get('uncertainties',[])+test.get('classification_blockers',[]))]
+            for test in multi['acid_tests']], [120,85,85,W-346],y,jid+' | Acid Tests')
+        if multi.get('events'):
+            audit_table(['Time','Observation'],[[when(e['timestamp']),e['status']] for e in multi['events']],
+                        [100,W-156],y,jid+' | Uncertain Applications')
+        footer()
+        activity=multi.get('rubbing_activity')
+        if activity:
+            header(jid+' | Rubbing Activity','Observed contact episodes and estimated directional strokes')
+            text(28,140,'Episodes: '+str(activity['episode_count'])+' | Estimated strokes: '+str(activity['estimated_stroke_count']),12,TEAL,True)
+            y=audit_table(['Episode / Rub IDs','Observed interval','Estimated strokes','Evidence status'],[
+                [e['episode_id']+' / '+', '.join(e['rub_ids']),when(e['started'])+' to '+when(e.get('ended') or e['last_seen']),
+                 str(e['stroke_count']),'; '.join(e['uncertainties']) or 'Observed motion estimate'] for e in activity['episodes']],
+                [100,160,85,W-401],175,jid+' | Rubbing Activity')
+            if y>H-130:footer();header(jid+' | Rubbing Activity | Continued','Counting definitions');y=135
+            lines(28,y,activity['definition']+' Movement hidden by hands or missing frames cannot be counted reliably.',105,size=9,limit=5)
+            footer()
+        # Rubbing photos do not depend on an acid candidate, classification,
+        # or the presence of a complete before/after reference pair.
+        context=r.get('rubbing_evidence') or {}
+        header(jid+' | Rubbing Overview','Rubbing/contact evidence is independent of acid detection')
+        panel(28,130,264,240,'Reference observation',context.get('reference_image'),
+              when(context.get('reference_at'))+' | '+context.get('reference_status','REFERENCE_UNAVAILABLE'))
+        panel(304,130,264,240,'After-rubbing observation',context.get('after_image'),
+              when(context.get('after_at'))+' | '+context.get('mask_status',r.get('mask_evidence_status','UNVERIFIED')))
+        panel(28,392,540,245,'Jewellery contact observation',context.get('contact_image'),
+              when(context.get('contact_at'))+' | '+context.get('contact_status',r.get('rubbing_contact_status','NOT_CONFIRMED')))
+        lines(28,670,'Distinct rubbed locations: '+str(multi['rubbed_region_count'])+
+              '. This is not the number of rubbing strokes. Acid tests: '+str(multi['acid_application_count'])+'.',105,size=9)
+        lines(28,708,'Missing pictures are evidence gaps. Rubbing may be observed even when acid is not detected. '
+              +'; '.join(context.get('missing',[])+context.get('errors',[])),105,size=8,limit=4)
+        clip_button('rubbing',r.get('rubbing_clip'),28,775)
+        footer()
+        for rub in multi.get('rubbed_regions',[]):
+            evidence=rub.get('evidence') or {}
+            header(jid+' | '+rub['rub_id']+' | Rubbing Evidence',
+                   'Distinct location | '+rub.get('verification','UNVERIFIED'))
+            panel(28,130,264,238,'Before rubbing',evidence.get('before_image'),
+                  when(evidence.get('before_at'))+' | Pre-contact reference only')
+            panel(304,130,264,238,'Observed rubbing mark',evidence.get('after_image'),
+                  when(evidence.get('after_at'))+' | '+evidence.get('source','SOURCE_UNAVAILABLE'))
+            panel(28,390,264,238,'Location on the stone',evidence.get('location_image'),
+                  'Magenta outline: detector-supported location')
+            panel(304,390,264,238,'Region support mask',evidence.get('mask_image'),
+                  'Region support; not a chemical or jewellery boundary')
+            lines(28,665,'First observed: '+when(rub['created_at'])+' | Last observed: '+when(rub['last_seen'])+
+                  ' | Model observations: '+str(rub.get('observations','unavailable')),105,size=9)
+            notes=list(evidence.get('missing',[]))+list(evidence.get('errors',[]))
+            if evidence.get('after_acid_candidate'):notes.append('After-mark image includes or follows an acid candidate; fresh dry rubbing is not established by this photo.')
+            lines(28,703,'; '.join(notes) or 'Available source observations retained independently of acid results. Observations count frames, not rubbing actions.',105,size=8,limit=4)
+            clip_button('rubbing',r.get('rubbing_clip'),28,775)
+            footer()
+        for test in multi['acid_tests']:
+            if test.get('merged_into'):continue
+            header(jid+' | '+test['acid_test_id']+' | Reaction Evidence',
+                   'Rub IDs: '+(', '.join(test['rub_ids']) or 'unassigned')+' | '+test['classification_status'])
+            panel(28,130,264,260,'Baseline',test.get('baseline_image'),when(test['baseline_at']))
+            panel(304,130,264,260,'Application',test.get('application_image'),when(test['application_at']))
+            panel(28,410,540,260,'Five-second reaction',test.get('reaction_image'),
+                  when(test['application_at'])+' to '+when(test['reaction_end']))
+            result=prediction_text(test['prediction']) if test.get('prediction') else 'No eligible material prediction'
+            text(28,700,result,12,TEAL,True)
+            lines(28,725,'; '.join(test.get('uncertainties',[])+test.get('classification_blockers',[])) or
+                  'Independent aligned baseline, application and reaction crops.',width=105,size=9)
+            clip_button('activity',r.get('rubbing_clip'),28,775)
+            footer()
+    for r in tests:
         original=r.get('initial_reference') or {};comparison=r.get('validated_baseline') or {}
         if r.get('compact_report') or not original.get('image') or not comparison.get('image'):continue
         header(recording_label(r)+' | Reference Evidence','Original capture and independently validated classifier comparison')
@@ -352,7 +463,11 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         for key in ('cycle_id','revision','alignment_mode','rubbed_model','rubbed_region_kind','before_status','ph_status','close_reason','contact_close_reason','reaction_coverage_status','rubbing_status','rubbing_contact_status','rubbing_contact_reason','mask_evidence_status','mask_reason','acid_status','fresh_acid_status','acid_target_status','application_verification','application_timing_status','clear_patch_frames'):
             if r.get(key) is not None:details.append(key.replace('_',' ').capitalize()+': '+str(r[key]))
         for key in ('before_timestamp','started','rubbing_started_at','rubbing_trigger_confirmed_at','rub_timestamp','returned','contact_closed_at','mask_timestamp','candidate_mask_timestamp','mask_completed_at','mask_decision_at','baseline_at','first_acid_candidate_at','application_candidate_at','application_verified_at','acid_onset','acid_placement_timestamp','finished'):
-            details.append(key.replace('_',' ').capitalize()+': '+when(r.get(key)))
+            regional=(r.get('multi_region') or {}).get('mode')=='Multi-Region Logic'
+            regional_time=regional and key in ('rub_timestamp','mask_timestamp','candidate_mask_timestamp',
+                'first_acid_candidate_at','application_candidate_at','application_verified_at','acid_onset','acid_placement_timestamp')
+            details.append(key.replace('_',' ').capitalize()+': '+
+                ('See per-region / per-acid-test evidence pages' if regional_time else when(r.get(key))))
         details.append('Rub source frame: '+str(r.get('rub_source_frame','Not captured')))
         details.append('Acid source frame: '+str(r.get('acid_source_frame','Not captured')))
         if r.get('acid_area_status'):details.append('Acid area: '+r['acid_area_status']+'; model-supported visual estimate, not a chemical boundary.')

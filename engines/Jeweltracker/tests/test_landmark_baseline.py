@@ -40,6 +40,14 @@ class FakeHands:
 
 
 class LandmarkBaselineTests(unittest.TestCase):
+    def test_identical_frame_requests_share_one_observation(self):
+        model=FakeHands();checks=self.checks(model)
+        first=checks.request(scene(),QUAD,10)
+        second=checks.request(scene(),QUAD.copy(),10)
+        self.assertIs(first,second)
+        first.result(3)
+        self.assertEqual(1,model.calls)
+
     def checks(self, model=None):
         value = BaselineHandChecks(lambda: model or FakeHands())
         self.addCleanup(value.close)

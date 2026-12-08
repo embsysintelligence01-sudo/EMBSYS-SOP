@@ -28,6 +28,137 @@ APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
 class PurityDiagnosticsTests(unittest.TestCase):
+    def test_independent_classification_selection_and_old_results_do_not_replace_current_cycle(self):
+        window=tracker.MainWindow(auto_connect=False)
+        window.rub_timer.stop();window.preview_timer.stop();window.packet_stage.timer.stop()
+        try:
+            self.assertEqual('Current Logic',window.reaction_classification_mode.currentText())
+            window.reaction_classification_mode.setCurrentText('Independent Background Classification')
+            from engines.purity.tracking_optimization import ExperimentalConfiguration
+            window.worker=SimpleNamespace(experimental_configuration=ExperimentalConfiguration(
+                classification_mode='Independent Background Classification'))
+            window.set_running(True)
+            self.assertFalse(window.reaction_classification_mode.isEnabled())
+            window.reaction_classification_mode.setCurrentText('Current Logic')
+            self.assertEqual('Independent Background Classification',window.reaction_classification_mode.currentText())
+            window.multi_region_token='new-cycle';window.multi_region_status.setText('New jewel recording')
+            window.show_reaction_result(dict(token='old-cycle',jewel_id=1,acid_test_id='A1',status='ERROR'))
+            self.assertIn('J1 | A1 | ERROR',window.reaction_results.text())
+            self.assertEqual('New jewel recording',window.multi_region_status.text())
+        finally:
+            window.worker=None;window.close()
+
+    def test_disconnect_polls_export_without_blocking_qt_or_unlocking_session(self):
+        window=tracker.MainWindow(auto_connect=False)
+        window.rub_timer.stop();window.preview_timer.stop();window.packet_stage.timer.stop()
+        worker=Mock();worker.wait.side_effect=[False,True]
+        window.worker=worker
+        try:
+            self.assertFalse(window.stop_worker())
+            worker.wait.assert_called_with(0)
+            self.assertIs(worker,window.worker)
+            self.assertTrue(window.disconnect_timer.isActive())
+            self.assertFalse(window.btn_conn.isEnabled())
+            window.finish_disconnect()
+            self.assertIsNone(window.worker)
+            self.assertFalse(window.disconnect_timer.isActive())
+            self.assertTrue(window.btn_conn.isEnabled())
+            self.assertTrue(window.tracking_optimization_mode.isEnabled())
+        finally:
+            window.worker=None;window.disconnect_timer.stop();window.close()
+
+    def test_recorded_compare_locks_live_acquisition_and_reenables_idle_configuration(self):
+        window=tracker.MainWindow(auto_connect=False)
+        window.rub_timer.stop();window.preview_timer.stop();window.packet_stage.timer.stop()
+        real_process=window.comparison_process
+        process=Mock();process.state.return_value=tracker.QtCore.QProcess.NotRunning
+        window.comparison_process=process
+        try:
+            with patch.object(QtWidgets.QFileDialog,'getExistingDirectory',return_value='/recorded/session'):
+                window.compare_recorded_tracking()
+            process.start.assert_called_once()
+            self.assertIn('--session',process.setArguments.call_args.args[0])
+            self.assertFalse(window.btn_conn.isEnabled())
+            self.assertFalse(window.tracking_optimization_mode.isEnabled())
+            process.state.return_value=tracker.QtCore.QProcess.Running
+            window.toggle_connect()
+            self.assertIsNone(window.worker)
+            self.assertIn('Wait',window.lbl_status.text())
+            process.state.return_value=tracker.QtCore.QProcess.NotRunning
+            window.tracking_comparison_finished(0)
+            self.assertTrue(window.btn_conn.isEnabled())
+            self.assertTrue(window.tracking_optimization_mode.isEnabled())
+        finally:
+            window.comparison_process=real_process
+            window.close()
+
+    def test_all_experiment_controls_lock_until_session_finishes(self):
+        window=tracker.MainWindow(auto_connect=False)
+        window.rub_timer.stop();window.preview_timer.stop();window.packet_stage.timer.stop()
+        try:
+            active=dict(id='existing-jewel',acid_onset=100)
+            monitor=SimpleNamespace(active=active,multi_region_mode='Current Logic')
+            worker=SimpleNamespace(continuous_monitor=monitor,multi_region_mode='Current Logic')
+            window.worker=worker
+            window.set_running(True)
+            self.assertFalse(window.multi_region_mode.isEnabled())
+            self.assertFalse(window.tracking_optimization_mode.isEnabled())
+            self.assertFalse(window.performance_profiling.isEnabled())
+            window.multi_region_mode.setCurrentText('Multi-Region Logic')
+            self.assertEqual('Current Logic',worker.multi_region_mode)
+            self.assertEqual('Current Logic',monitor.multi_region_mode)
+            self.assertIs(active,monitor.active)
+            self.assertEqual(100,active['acid_onset'])
+            self.assertIn('locked',window.multi_region_status.text())
+            window.set_running(False)
+            self.assertFalse(window.multi_region_mode.isEnabled())
+            window.worker=None
+            window.set_running(False)
+            self.assertTrue(window.multi_region_mode.isEnabled())
+        finally:
+            window.worker=None
+            window.close()
+
+    def test_model_preparation_keeps_experiment_configuration_locked(self):
+        window=tracker.MainWindow(auto_connect=False)
+        window.rub_timer.stop();window.preview_timer.stop();window.packet_stage.timer.stop()
+        try:
+            worker=SimpleNamespace(continuous_monitor=None,multi_region_mode='Current Logic')
+            window.worker=worker
+            window.set_running(True)
+            window.multi_region_mode.setCurrentText('Compare Only')
+            self.assertEqual('Current Logic',worker.multi_region_mode)
+        finally:
+            window.worker=None
+            window.close()
+
+    def test_multi_region_modes_and_timers_reach_read_only_view(self):
+        window=tracker.MainWindow(auto_connect=False)
+        window.rub_timer.stop();window.preview_timer.stop();window.packet_stage.timer.stop()
+        try:
+            self.assertEqual(['Current Logic','Multi-Region Logic','Compare Only'],[
+                window.multi_region_mode.itemText(i) for i in range(window.multi_region_mode.count())])
+            self.assertEqual('Current Logic',window.multi_region_mode.currentText())
+            diagnostic=PurityDiagnostics()
+            data=dict(mode='Multi-Region Logic',rubbed_region_count=2,acid_application_count=1,
+                acid_tests=[dict(acid_test_id='A1',rub_ids=['R1'],remaining=2.4,classification_status='COLLECTING_REACTION')])
+            diagnostic.event(dict(kind='begin',token='old'))
+            diagnostic.event(dict(kind='multi_region',token='old',data=data))
+            payload=diagnostic.workflow['multi_region']['payload']
+            json.dumps(payload)
+            view=PurityView(window,tracker)
+            view.event(dict(kind='begin',token='old'))
+            view.event(payload)
+            self.assertIn('Rubbed regions: 2',window.multi_region_status.text())
+            self.assertIn('A1 (R1)',window.multi_region_status.text())
+            self.assertIn('2.4 s left',window.multi_region_status.text())
+            diagnostic.event(dict(kind='begin',token='new'))
+            self.assertNotIn('multi_region',diagnostic.workflow)
+            view.event(dict(kind='begin',token='new'))
+            view.event(payload)
+            self.assertNotIn('A1',window.multi_region_status.text())
+        finally:window.close()
+
     def test_detected_acid_without_baseline_has_matching_table_and_viewer_wording(self):
         window=tracker.MainWindow(auto_connect=False)
         window.rub_timer.stop();window.preview_timer.stop();window.packet_stage.timer.stop()

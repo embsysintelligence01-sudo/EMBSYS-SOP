@@ -5,18 +5,28 @@ import math,re,shutil,subprocess,uuid
 import cv2
 
 
+class ArchiveReviewRequired(OSError):
+    """Retrying unchanged evidence cannot repair this archive failure."""
+
+
 def media_info(path):
+    path=Path(path)
+    if not path.is_file() or not path.stat().st_size:
+        raise ArchiveReviewRequired(f'Archive video missing or empty: {path}; originals retained')
     params=[cv2.CAP_PROP_N_THREADS,1] if hasattr(cv2,'CAP_PROP_N_THREADS') else []
     cap=cv2.VideoCapture(str(path),cv2.CAP_FFMPEG,params)
     try:
-        if not cap.isOpened():raise OSError('Cannot inspect archive video')
+        if not cap.isOpened():raise ArchiveReviewRequired(f'Cannot decode archive video: {path}; originals retained')
         fps=float(cap.get(cv2.CAP_PROP_FPS));count=0;shape=None
+        expected=cap.get(cv2.CAP_PROP_FRAME_COUNT)
         while True:
             ok,frame=cap.read()
             if not ok:break
-            if shape is not None and frame.shape!=shape:raise OSError('Archive resolution changed')
+            if shape is not None and frame.shape!=shape:raise ArchiveReviewRequired(f'Archive resolution changed: {path}')
             count+=1;shape=frame.shape
-        if not count or not math.isfinite(fps) or fps<=0:raise OSError('Archive has no decodable frames')
+        if not count or not math.isfinite(fps) or fps<=0:raise ArchiveReviewRequired(f'Archive has no decodable frames: {path}')
+        if math.isfinite(expected) and expected>count+1:
+            raise ArchiveReviewRequired(f'Archive ended early: decoded {count} of {int(expected)} frames: {path}')
         return dict(frames=count,fps=fps,duration_seconds=count/fps,width=shape[1],height=shape[0])
     finally:cap.release()
 

@@ -43,6 +43,8 @@ class BaselineHandChecks:
         self.padding_ratio = padding_ratio
         self.reference_observer = None
         self.last_reference_timestamp = -float('inf')
+        self.cache_lock = threading.Lock()
+        self.requests = {}
 
     @staticmethod
     def _factory():
@@ -57,6 +59,16 @@ class BaselineHandChecks:
         )
 
     def request(self, frame, quad, timestamp):
+        # Baseline, surface and multi-region consumers share the exact same
+        # immutable-frame result, including while inference is still pending.
+        key=(float(timestamp),np.asarray(quad,np.float32).tobytes())
+        with self.cache_lock:
+            return self._request(frame,quad,timestamp,key)
+
+    def _request(self, frame, quad, timestamp, key):
+        if self.closed:return None
+        cached=self.requests.get(key)
+        if cached is not None:return cached
         if self.closed or not self.slots.acquire(blocking=False):
             return None
         # The immutable camera frame stays referenced only until this bounded
@@ -69,6 +81,9 @@ class BaselineHandChecks:
             self.slots.release()
             raise
         future.add_done_callback(lambda _: self.slots.release())
+        self.requests[key]=future
+        while len(self.requests)>16:
+            self.requests.pop(next(iter(self.requests)))
         return future
 
     def _observe(self, frame, quad, timestamp):

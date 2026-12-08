@@ -55,6 +55,7 @@ class FrameJournal:
         self.last_offered = -float('inf')
         self.last_received = None
         self.last_persisted_at = None
+        self.total_written = 0
         self.closed = False
         self.thread = threading.Thread(target=self._write, name='evidence-recorder', daemon=True)
         self.thread.start()
@@ -142,7 +143,9 @@ class FrameJournal:
                     if not cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95]):
                         raise OSError('JPEG evidence write failed')
                     entry = dict(timestamp=timestamp, file=f'frames/{name}', shape=list(frame.shape))
-                    with self.lock:self.entries.append(entry)
+                    with self.lock:
+                        self.entries.append(entry)
+                        self.total_written+=1
                     index.write(json.dumps(entry)+'\n');index.flush()
                     self.last_persisted_at = timestamp
                     if self._maintenance(timestamp):
@@ -247,6 +250,10 @@ def _write_report(directory,jewels,tests,recording_problems=()):
     tests=compact_records(directory,tests)
     manifest=dict(schema='jewel_continuous_session_v1',generated=datetime.now().isoformat(),
                   jewels=jewels,tests=tests,recording_problems=list(recording_problems))
+    configuration=directory/'experimental_configuration.json'
+    if configuration.is_file():manifest['experimental_configuration']=json.loads(configuration.read_text())
+    failure=directory/'tracking_optimization_failure.json'
+    if failure.is_file():manifest['tracking_optimization_runtime']=json.loads(failure.read_text())
     atomic_json(directory/'session.json',manifest)
     temp=directory/'report.tmp.pdf'
     render_report(temp,directory,jewels,tests,recording_problems,prediction_text,

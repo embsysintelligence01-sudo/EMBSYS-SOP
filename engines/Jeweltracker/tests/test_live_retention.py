@@ -13,10 +13,39 @@ import numpy as np
 from evidence_archive import RetentionPolicy, SessionGuard, encoder_available, tree_bytes
 from live_retention import LOG, LiveRetention, compact_test, enqueue_test, finalize_live_session, job_path
 from session_evidence import FrameJournal, atomic_json, write_report
+from compact_evidence import ArchiveReviewRequired, media_info
 import test_evidence_retention as fixtures
 
 
 class RetentionSchedulingTests(unittest.TestCase):
+    def test_unreadable_video_is_reviewable_and_error_names_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/'broken.avi';source.touch()
+            with self.assertRaisesRegex(ArchiveReviewRequired,'broken.avi'):media_info(source)
+
+    def test_permanent_failure_stops_retries_without_releasing_originals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);enqueue_test(root,dict(cycle_id='test_1',jewel_id=1),dict(id=1))
+            raw=root/'evidence.avi';raw.write_bytes(b'original')
+            journal=Mock();worker=LiveRetention(root,Mock(),journal,Mock())
+            with patch('live_retention.compact_test',side_effect=ArchiveReviewRequired('source damaged')) as compact:
+                worker.process_pending(force=True);worker.process_pending(force=True)
+                self.assertEqual(1,compact.call_count)
+            state=json.loads(job_path(root,'test_1').read_text())
+            self.assertEqual('REVIEW_REQUIRED',state['status']);self.assertIsNone(state['next_retry'])
+            self.assertEqual(b'original',raw.read_bytes());journal.release_interval.assert_not_called()
+
+    def test_repeated_unexpected_errors_are_bounded_and_durable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);enqueue_test(root,dict(cycle_id='test_1',jewel_id=1),dict(id=1))
+            worker=LiveRetention(root,Mock(),Mock(),Mock())
+            with self.assertLogs(LOG.name,level='WARNING'),patch('live_retention.compact_test',side_effect=OSError('encoder crash')) as compact:
+                for _ in range(5):worker.process_pending(force=True)
+                self.assertEqual(3,compact.call_count)
+            state=json.loads(job_path(root,'test_1').read_text())
+            self.assertEqual('RETRY_LIMIT_REACHED',state['review_reason'])
+            self.assertEqual('REVIEW_REQUIRED',state['status'])
+
     def test_purity_defers_current_and_historical_compression_until_close(self):
         with tempfile.TemporaryDirectory() as tmp:
             parent = Path(tmp)
@@ -53,6 +82,20 @@ class RetentionSchedulingTests(unittest.TestCase):
 
 @unittest.skipUnless(encoder_available(), 'FFmpeg/libx264 required')
 class LiveRetentionTests(unittest.TestCase):
+    def test_same_activity_clip_is_encoded_once_with_two_links_and_one_physical_video(self):
+        from simple_session import encode_budgeted
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);_,record,jewel=self.fixture(root)
+            record['acid_clip']=copy.deepcopy(record['rubbing_clip'])
+            job_path(root,record['cycle_id']).unlink()
+            enqueue_test(root,record,jewel)
+            with patch('live_retention.encode_budgeted',wraps=encode_budgeted) as encoder:
+                result=compact_test(root,job_path(root,record['cycle_id']),self.policy())
+                self.assertEqual(1,encoder.call_count)
+            self.assertEqual(result['rubbing_clip']['path'],result['acid_clip']['path'])
+            self.assertEqual('activity.avi',Path(result['acid_clip']['path']).name)
+            self.assertEqual(1,len(list(Path(result['acid_clip']['path']).parent.glob('*.avi'))))
+
     def policy(self):
         return RetentionPolicy(require_server_ack=False, simple_output=True,
                                idle_buffer_seconds=5, target_test_bytes=3_000_000)

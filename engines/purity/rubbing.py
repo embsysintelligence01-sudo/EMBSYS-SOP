@@ -43,7 +43,7 @@ def clear_surface(frame, stone_mask, hand_observation=None, require_landmarks=Fa
 
 
 class RubPhotoModels:
-    """Shared INT8 stone and lazy INT8 mark detector for sparse captures."""
+    """Shared INT8 stone and lazy INT8 mark detector for sparse captures.""" 
     mark_evidence_kind = RubbedMarkDetector.evidence_kind
 
     def __init__(self, model_dir=None):

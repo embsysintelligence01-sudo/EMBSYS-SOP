@@ -1,6 +1,10 @@
 """Shared evidence wording; acid observation and material prediction are separate."""
 
 def material_result_text(record, prediction_formatter=None):
+    multi=record.get('multi_region')
+    if multi and multi.get('mode')=='Multi-Region Logic':
+        return (f"{multi['acid_application_count']} acid applications across {multi['rubbed_region_count']} rub regions\n"
+                +multi['result_status'].replace('_',' '))
     prediction=record.get('prediction')
     if prediction:
         if prediction_formatter:return prediction_formatter(prediction)

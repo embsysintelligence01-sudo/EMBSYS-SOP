@@ -59,6 +59,17 @@ class PurityView:
     def event(self, p):
         w = self.window
         kind = p["kind"]
+        if kind=='tracking_performance':
+            from engines.purity.tracking_optimization import diagnostics_text
+            w.tracking_performance.setText(diagnostics_text(p['data']))
+        if kind=='reaction_classification':w.show_reaction_result(p)
+        if kind == 'begin':
+            self.multi_region_token=p.get('token')
+            w.multi_region_status.setText('Multi-region testing: '+p.get('acid_testing_mode','waiting for observations'))
+        multi = p.get('data') if kind == 'multi_region' else (p.get('record') or {}).get('multi_region')
+        if multi and p.get('token')==getattr(self,'multi_region_token',p.get('token')):
+            from engines.purity.multi_region import diagnostic_text
+            w.multi_region_status.setText(diagnostic_text(multi))
         if "completed" in p:
             w.done_label.setText(
                 " | ".join(f"J{jid} DONE" for jid in p["completed"])

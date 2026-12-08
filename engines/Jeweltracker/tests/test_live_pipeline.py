@@ -82,6 +82,87 @@ class PreviewTests(unittest.TestCase):
         preview.clear()
         np.testing.assert_array_equal(preview.render(fresh.copy(), 10.1), fresh)
 
+    def test_short_tracking_delay_keeps_only_neutral_historical_boxes(self):
+        preview=LatestPreview(max_age=.5,history_age=2.)
+        overlay=np.zeros((100,160,3),np.uint8)
+        overlay[20:40,40:60]=(0,255,0)
+        overlay[65:80,120:140]=(0,0,255) # stale acid/alert content must expire
+        preview.publish(overlay,10,boxes=[('J4',(40,20,60,40),10)])
+        camera=np.full_like(overlay,70)
+        fresh=preview.render(camera.copy(),10.3,source_shape=camera.shape)
+        np.testing.assert_array_equal(fresh[25,50],(0,255,0))
+        delayed=preview.render(camera.copy(),10.8,source_shape=camera.shape)
+        self.assertEqual('HISTORICAL',preview.last_display_status)
+        np.testing.assert_array_equal(delayed[24,40],(160,160,160))
+        np.testing.assert_array_equal(delayed[70,130],camera[70,130])
+        np.testing.assert_array_equal(delayed[25,50],camera[25,50])
+        self.assertEqual(.5,preview.max_age)
+        np.testing.assert_array_equal(preview.render(camera.copy(),12.1,source_shape=camera.shape),camera)
+        self.assertTrue(np.all(camera==70))
+
+    def test_history_uses_actual_detection_time_and_is_cleared_on_reset_or_resize(self):
+        preview=LatestPreview(max_age=.5,history_age=2.)
+        image=np.zeros((100,160,3),np.uint8);camera=np.full_like(image,70)
+        preview.publish(image,10.2,boxes=[('J4',(40,20,60,40),10)])
+        np.testing.assert_array_equal(preview.render(camera.copy(),12.1,source_shape=camera.shape),camera)
+        np.testing.assert_array_equal(preview.render(camera.copy(),11,source_shape=(200,320,3)),camera)
+        preview.clear()
+        np.testing.assert_array_equal(preview.render(camera.copy(),11,source_shape=camera.shape),camera)
+        self.assertEqual((),preview.history_boxes)
+
+    def test_alternating_slow_results_do_not_flash_fresh_colours(self):
+        preview=LatestPreview(max_age=.5,history_age=2.)
+        overlay=np.zeros((100,160,3),np.uint8);overlay[20:40,40:60]=(0,255,0)
+        camera=np.full_like(overlay,70)
+        def publish(ts):preview.publish(overlay.copy(),ts,boxes=[('J4',(40,20,60,40),ts)])
+        publish(10)
+        preview.render(camera.copy(),10.6,source_shape=camera.shape)
+        for ts in (11,12,13):
+            publish(ts)
+            preview.render(camera.copy(),ts+.4,source_shape=camera.shape)
+            self.assertEqual('HISTORICAL',preview.last_display_status)
+        publish(14)
+        for ts in (14.05,14.1,14.15):preview.render(camera.copy(),ts,source_shape=camera.shape)
+        self.assertEqual('HISTORICAL',preview.last_display_status) # one observation, three renders
+        publish(14)
+        preview.render(camera.copy(),14.16,source_shape=camera.shape)
+        self.assertEqual('HISTORICAL',preview.last_display_status) # republishing isn't new evidence
+        publish(14.2)
+        preview.render(camera.copy(),14.25,source_shape=camera.shape)
+        self.assertEqual('FRESH',preview.last_display_status)
+
+    def test_video_painting_keeps_a_stable_layout_and_last_valid_frame(self):
+        label=tracker.VideoLabel()
+        image=tracker.to_qimage(np.full((90,160,3),80,np.uint8))
+        hint=label.sizeHint()
+        with patch.object(label,'setPixmap') as pixmap,patch.object(label,'updateGeometry') as geometry:
+            for _ in range(12):label.set_frame(image,source_size=(2560,1440))
+            pixmap.assert_not_called();geometry.assert_not_called()
+        self.assertEqual(hint,label.sizeHint())
+        previous=label.image.cacheKey()
+        label.set_frame(tracker.QtGui.QImage())
+        self.assertEqual(previous,label.image.cacheKey())
+        self.assertTrue(label.testAttribute(tracker.QtCore.Qt.WA_OpaquePaintEvent))
+        # Exercise the actual paint path rather than only method calls.
+        label.set_feed_status('Tracking delayed; outlines are historical')
+        label.resize(800,450);painted=label.grab().toImage()
+        self.assertFalse(painted.isNull())
+        self.assertEqual(tracker.QtGui.QColor(80,80,80),painted.pixelColor(400,225))
+
+    def test_camera_gap_keeps_last_image_with_explicit_stale_status(self):
+        window=tracker.MainWindow(auto_connect=False)
+        window.rub_timer.stop();window.preview_timer.stop();window.packet_stage.timer.stop()
+        worker=SimpleNamespace(grabber=SimpleNamespace(latest=Mock(return_value=(None,10.))),preview=LatestPreview())
+        window.worker=worker;window.preview_key=(id(worker),10.)
+        window.video.set_frame(tracker.to_qimage(np.full((90,160,3),80,np.uint8)))
+        before=window.video.image.cacheKey()
+        try:
+            with patch.object(tracker.time,'time',return_value=11.):window.refresh_preview()
+            self.assertEqual(before,window.video.image.cacheKey())
+            self.assertIn('Camera delayed',window.video.feed_status)
+        finally:
+            window.worker=None;window.close()
+
     def test_worker_overlay_survives_slow_inference_until_observation_expires(self):
         with patch.object(tracker, 'JewelIdModel', return_value=None):
             worker = tracker.Worker(0, [(0, 0), (9, 0), (9, 9)])

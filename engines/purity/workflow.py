@@ -41,6 +41,7 @@ from engines.purity.baseline_policy import timing_rejection, resolved_candidate_
 from engines.purity.result_status import material_result_text
 from engines.purity.acid_visual_evidence import retain_candidate, save_visual_evidence
 from shared.inference.model_registry import model_path
+from engines.purity.multi_region import MultiRegionSession, MODES
 
 
 def _recording_hands():
@@ -79,6 +80,7 @@ PHASE_TITLES = {
     'WAIT_FOR_ACID': 'WAITING FOR ACID', 'REACTION': '5 SECOND REACTION',
     'ACID_CANDIDATE': 'RECORDING / VERIFYING ACID CANDIDATE',
     'PROCESSING': 'PROCESSING ACID RESULT', 'DONE': 'DONE',
+    'CLASSIFICATION_PENDING':'Classification Pending', 'REACTION_RESULTS':'Reaction Results / Monitoring Stone',
     'INCOMPLETE':'FINALIZED / INCOMPLETE EVIDENCE',
     'PROVISIONAL_SAVED':'PROVISIONAL RECORDING SAVED',
 }
@@ -374,6 +376,8 @@ class RubReference:
         result['frame'] = frame
         result['photo_timestamp']=timestamp
         result['photo_quad']=quad
+        result['observed_mark_mask'] = cv2.warpPerspective(marks,
+            cv2.getPerspectiveTransform(quad, ACID_DEST), (256,256), flags=cv2.INTER_NEAREST)
         if result['status'] == 'NEW_RUB':
             result['roi_mask'] = project_mask(result['new_mask'], frame.shape, result['frame_to_reference'])
             # Keep the original detector rectangles for display. Pixel-change
@@ -424,6 +428,13 @@ class ContinuousMonitor(threading.Thread):
         self.inactivity_seconds=max(.1,float(config['acid_inactivity_seconds'] if inactivity_seconds is None else inactivity_seconds))
         self.pickup_debounce=max(0.,float(config['next_pickup_debounce_seconds'] if pickup_debounce is None else pickup_debounce))
         self.recovery_acid_frames=max(1,int(config['max_recovery_acid_frames']))
+        self.multi_region_mode = config.get('multi_region_acid_testing', 'Current Logic')
+        self.classification_mode='Current Logic'
+        self.reaction_jobs=None
+        self.reaction_worker_lock=threading.Lock()
+        self.reaction_tails={}
+        if self.multi_region_mode not in MODES:
+            self.multi_region_mode = 'Current Logic'
         from backup_recovery import configuration
         self.backup_config=configuration(config.get('edgesam_backup'))
         self.backup_worker=None
@@ -481,6 +492,10 @@ class ContinuousMonitor(threading.Thread):
         self.last_phase_emit = -1e9
         self.last_capture_end = -1e9
         self.captured_ids = set()
+        # Candidate reservations suppress duplicate recordings without turning
+        # a provisional association into a confirmed jewel identity.
+        self.recorded_candidate_ids=set()
+        self.duplicate_pickups=[]
         self.acid_cancellations = {}
         self.last_cycle_id=None
         self.storage_worker=None
@@ -553,6 +568,8 @@ class ContinuousMonitor(threading.Thread):
             a=self.active
             incompatible=previous_precise or a is not None and (a.get('baseline_at') is not None or a.get('reference') is not None)
             if a is not None and incompatible:
+                if a.get('multi_region') is not None:
+                    a['multi_region'].invalidate_geometry(ts)
                 a.setdefault('invalidated_geometry',[]).append(copy.deepcopy(a.get('geometry_status',{})))
                 a['invalidated_geometry']=a['invalidated_geometry'][-10:]
                 a['geometry_invalidated_at']=ts
@@ -950,6 +967,7 @@ class ContinuousMonitor(threading.Thread):
             if self.active is not None:
                 self._finish(self.last_ts, 'Session ended during the test.')
         finally:
+            self._close_reaction_tails(self.last_ts)
             if self.box_pool is not None:
                 self.box_pool.shutdown(wait=True, cancel_futures=True)
             self.box_trigger.close()
@@ -958,6 +976,7 @@ class ContinuousMonitor(threading.Thread):
             self.journal.close()
             self.drain_finalization()
             self.finish_pool.shutdown(wait=True)
+            if self.reaction_jobs is not None:self.reaction_jobs.close()
             if self.baseline_hands is not None:self.baseline_hands.close()
             if self.backup_worker is not None:self.backup_worker.close()
             self.report_pool.shutdown(wait=True)
@@ -996,6 +1015,12 @@ class ContinuousMonitor(threading.Thread):
             if self.report_future is None or self.report_future.done():
                 self.report_dirty=False
                 self.report_future=self.report_pool.submit(self.report)
+
+    def set_experimental_configuration(self, configuration):
+        if self.is_alive():raise RuntimeError('Session configuration cannot change while recording')
+        self.experimental_configuration=copy.deepcopy(configuration)
+        self.classification_mode=configuration.get('classification_mode','Current Logic')
+        atomic_json(self.directory/'experimental_configuration.json',self.experimental_configuration)
 
     def report(self):
         with self.report_lock:
@@ -1052,6 +1077,104 @@ class ContinuousMonitor(threading.Thread):
             a['residue_warning']=warning
             a['issues'].append(warning)
 
+    def _multi_observe(self, a, frame, quad, found, timestamp, geometry_known):
+        if quad is None:
+            if a.get('reaction_tail_only'):a['multi_region'].observe_reaction(None,timestamp,None,False)
+            else:a['multi_region'].observe(frame, None, found, timestamp, None, False)
+            return
+        samples = a.setdefault('baseline_hand_samples', {})
+        future = samples.get(timestamp)
+        # Reuse fresh VIDEO landmarks already observed for the entire stone.
+        # Reading these points does not change pickup or pinch decisions.
+        preview = getattr(self.box_trigger, 'preview', None) or {}
+        source = preview.get('timestamp', -float('inf'))
+        if (future is None and 0 <= timestamp-source <= .25
+                and getattr(self.box_trigger, 'hands', None) is not None
+                and getattr(self.box_trigger, 'hand_error', None) is None
+                and tuple(preview.get('shape', ())) == tuple(frame.shape[:2])):
+            from types import SimpleNamespace
+            from engines.purity.baseline_hands import obstruction_mask
+            from concurrent.futures import Future
+            points = [SimpleNamespace(points=np.asarray(h['points'])) for h in preview.get('hands', ())]
+            mask = obstruction_mask(points, frame.shape)
+            mask = normalized(cv2.cvtColor(mask,cv2.COLOR_GRAY2BGR),quad)[:,:,0]>0
+            future = Future()
+            future.set_result(dict(status='OBSERVED' if points else 'NO_HAND_OBSERVED',
+                                   mask=mask,timestamp=source,source='EXISTING_VIDEO_LANDMARKS'))
+        if future is None and self.baseline_hands is not None:
+            future = self.baseline_hands.request(frame, quad, timestamp)
+        a.setdefault('multi_observations', deque()).append(
+            (frame, quad.copy(), copy.deepcopy(found), timestamp, geometry_known, future))
+        self._multi_drain(a)
+
+    def _multi_drain(self, a, wait=False):
+        pending = a.setdefault('multi_observations', deque())
+        while pending:
+            frame, quad, found, timestamp, known, future = pending[0]
+            if future is not None and not future.done() and not wait and len(pending) <= 3:
+                break
+            pending.popleft()
+            try:
+                hands = future.result(timeout=5 if wait else 0) if future is not None else None
+            except Exception:
+                hands = None
+            session = a['multi_region']
+            if a.get('reaction_tail_only'):session.observe_reaction(quad,timestamp,hands,known)
+            else:session.observe(frame, quad, found, timestamp, hands, known)
+            ends = [t['reaction_end'] for t in session.tests if t['reaction_end'] is not None]
+            ends.extend(t['candidate_at']+5 for t in session.tests if t['state']=='CANDIDATE')
+            if ends and session.mode == 'Multi-Region Logic':
+                a['visual_reaction_until'] = max(ends)
+            self.emit('multi_region', token=a['id'], jewel_id=a['jewel_id'],
+                      data=session.snapshot(timestamp))
+            if a.get('reaction_tail_only') and timestamp-a.get('last_tail_result_emit',-float('inf'))>=.5:
+                a['last_tail_result_emit']=timestamp
+                for test in session.tests:
+                    if test.get('reaction_end') is not None and timestamp<test['reaction_end']:
+                        self.emit('reaction_classification',token=a['id'],jewel_id=a['jewel_id'],
+                            acid_test_id=test['acid_test_id'],status=test['classification_status'],data=session.snapshot(timestamp))
+        if self._independent(a):
+            self._reaction_worker().submit(a,self.last_ts)
+
+    def _independent(self,a):
+        return a is not None and a.get('classification_mode')=='Independent Background Classification'
+
+    def _reaction_worker(self):
+        with self.reaction_worker_lock:
+            if self.reaction_jobs is None:
+                from engines.purity.reaction_jobs import ReactionJobs
+                self.reaction_jobs=ReactionJobs(self)
+        return self.reaction_jobs
+
+    def _independent_tick(self,snap,quad,known):
+        ts=snap['timestamp']
+        if self.reaction_jobs is not None:self.reaction_jobs.poll()
+        if self._independent(self.active):self._reaction_worker().submit(self.active,ts)
+        for key,a in list(self.reaction_tails.items()):
+            contact=snap.get('contact')
+            if (contact and quad is not None and known and
+                    a['activity_finished']<contact.get('timestamp',-float('inf'))<=min(ts,a['reaction_monitor_until'])
+                    and ts-contact['timestamp']<=.5):
+                a['multi_region'].note_contact(contact_region(contact,quad),contact['timestamp'],count_activity=False)
+            if ts<=a['reaction_monitor_until']:
+                self._multi_observe(a,snap['frame'],quad,[],ts,known)
+            if ts>=a['reaction_monitor_until']:
+                self._multi_drain(a)
+                a['finished']=a['reaction_monitor_until']
+                a['multi_region'].close(a['finished'])
+                self._reaction_worker().submit(a,a['finished'],force=True)
+                del self.reaction_tails[key]
+                self._queue_finalization(a)
+
+    def _close_reaction_tails(self,ts):
+        for key,a in list(self.reaction_tails.items()):
+            self._multi_drain(a,wait=True)
+            a['finished']=min(ts,a['reaction_monitor_until'])
+            a['multi_region'].close(a['finished'])
+            self._reaction_worker().submit(a,a['finished'],force=True)
+            del self.reaction_tails[key]
+            self._queue_finalization(a)
+
     def _new_cycle(self, jid, snap, ts, recording_trigger=None):
         # Finalizers keep saving earlier evidence, but may not run any more acid
         # searches after another jewellery cycle owns the camera process.
@@ -1093,6 +1216,11 @@ class ContinuousMonitor(threading.Thread):
             if getattr(self,'grip_status',{}).get('provisional'):
                 self.active['issues'].append('Recording started with provisional or retained stone localization; precise alignment is independently verified.')
         self._residue_snapshot(self.active,self.acid_history.snapshot(ts))
+        mode = getattr(self, 'multi_region_mode', 'Current Logic')
+        self.active['acid_testing_mode'] = mode
+        self.active['classification_mode']=self.classification_mode if mode=='Multi-Region Logic' else 'Current Logic'
+        if mode != 'Current Logic':
+            self.active['multi_region'] = MultiRegionSession(mode, self.acid_history.mask)
         if self.active['reference'] is None and self.reference_job is None:
             candidates=[c for c in self.clear_history if ts-3<=c[0]<ts]
             if candidates:
@@ -1103,11 +1231,17 @@ class ContinuousMonitor(threading.Thread):
             self.active['issues'].append('Jewel identity was missed or multiple jewels were under hands; no identity was guessed.')
         if self.model_error:
             self.active['issues'].append('Model preparation: '+self.model_error)
-        self.emit('begin', jewel_id=jid, token=directory.name, timestamp=ts)
+        self.emit('begin', jewel_id=jid, token=directory.name, timestamp=ts, acid_testing_mode=mode)
         self._publish_activity_status(self.active)
         self._phase('PICKUP', 'Following pickup; rubbing contact is not yet confirmed.', self.active)
 
     def _phase(self, phase, message, a=None, **details):
+        if self._independent(a) and phase in ('WAIT_FOR_ACID','REACTION','ACID_CANDIDATE','MASK_CHECK'):
+            tests=a['multi_region'].tests
+            if any(t.get('application_at') is not None for t in tests):
+                from engines.purity.reaction_jobs import classification_phase
+                phase=classification_phase(tests,self.last_ts)
+                message='Individual reaction windows and classification results are shown below. Recording continues until the existing activity boundary.'
         token = a['id'] if a else None
         key = (token, phase)
         changed = key != self.phase
@@ -1513,6 +1647,13 @@ class ContinuousMonitor(threading.Thread):
         if quad is not None:
             found=[d for d in found if cv2.pointPolygonTest(np.asarray(quad,np.float32),
                 ((d['bbox'][0]+d['bbox'][2])/2,(d['bbox'][1]+d['bbox'][3])/2),False)>=0]
+        if a is not None and a['id'] == cycle_id and a.get('multi_region') is not None:
+            # One complete-stone inference feeds both implementations. Legacy
+            # baseline replay frames are not new live observations.
+            if not (len(context)>4 and context[4]):
+                self._multi_observe(a, frame, quad, found, observed, geometry_known)
+            if a['multi_region'].mode == 'Multi-Region Logic':
+                return
         if a is not None and a['id']==cycle_id:
             anchor=retain_candidate(a,observed,found)
             if anchor is not None and a.get('directory') is not None:
@@ -1662,6 +1803,13 @@ class ContinuousMonitor(threading.Thread):
             if a is not None and a['id'] == cycle_id:
                 try:
                     result = future.result()
+                    if a.get('multi_region') is not None and result.get('observed_mark_mask') is not None:
+                        a['multi_region'].observe_marks(result['observed_mark_mask'], result['timestamp'])
+                        self._retain_multi_rub(a,result,result['observed_mark_mask'],'MODEL_OBSERVED')
+                    if a.get('multi_region') is not None and result['status'] == 'NEW_RUB':
+                        a['multi_mark_candidate'] = result
+                    if a.get('multi_region') is not None and a.get('mask') is not None:
+                        return
                     if a['acid_onset'] is not None and result.get('timestamp', float('inf')) >= a['acid_onset']:
                         return
                     if result['status'] == 'NEW_RUB':
@@ -1672,6 +1820,17 @@ class ContinuousMonitor(threading.Thread):
                 except Exception as exc:
                     a['mask_reason'] = evidence_reason(exc)
                     a['mask_attempt_at'] = self.last_photo
+
+    @staticmethod
+    def _retain_multi_rub(a,source,mask,verification):
+        if a.get('multi_region') is None:return
+        reference=a.get('reference')
+        if reference is not None and getattr(reference,'revision',None) not in (None,a.get('version')):reference=None
+        try:
+            a['multi_region'].retain_rub_evidence(mask,source.get('frame'),source.get('quad'),
+                source['timestamp'],reference=reference,verification=verification)
+        except (cv2.error,ValueError,TypeError) as exc:
+            a.setdefault('rub_image_retention_errors',[]).append(str(exc))
 
     @staticmethod
     def _stone_picture(frame, quad):
@@ -1797,6 +1956,8 @@ class ContinuousMonitor(threading.Thread):
             a['post_rub_contact_at']=contact['timestamp']
         quad=self._quad_at(a,contact['timestamp'])
         region=contact_region(contact,quad)
+        if a.get('multi_region') is not None and contact.get('confirmed'):
+            a['multi_region'].note_contact(region,contact['timestamp'])
         was_confirmed=a['live_rub']
         if contact.get('confirmed') and not was_confirmed:
             a['contact_region']=region
@@ -1864,11 +2025,12 @@ class ContinuousMonitor(threading.Thread):
         event=self.acid_cancellations.get(cycle_id)
         return event is not None and event.is_set()
 
-    def _measure_area_job(self, frame, ts, quad, cycle_id, area, crop_verifier=None):
+    def _measure_area_job(self, frame, ts, quad, cycle_id, area, crop_verifier=None, compare=False):
         _, _, found = self._detect(frame, ts, box_of(quad), cycle_id)
         area.observe(frame, quad, found, ts)
         if crop_verifier is not None:crop_verifier.observe(frame,quad,found,ts)
-        return ts, cycle_id, area, crop_verifier
+        result = (ts, cycle_id, area, crop_verifier)
+        return result+(found,frame,quad) if compare else result
 
     def _box_cue(self, snap):
         settings = snap['box_settings']
@@ -1957,7 +2119,7 @@ class ContinuousMonitor(threading.Thread):
             return
         jid, boundary = cue['jewel_id'], cue['confirmed_at']
         if cue.get('event')=='activity_released':
-            if self.active is not None and cue['release']['pickup_id']==(self.active.get('recording_trigger') or {}).get('pickup_id'):
+            if self.active is not None and cue['release']['pickup_id']==self._recording_pickup_id(self.active):
                 self.active['activity_release']=copy.deepcopy(cue['release'])
             return
         if cue.get('event') == 'identity_confirmation':
@@ -1967,25 +2129,36 @@ class ContinuousMonitor(threading.Thread):
             candidates = (original.get('ownership_candidates', original.get('candidate_ids', []))
                           if reason == 'recognized_gold_arrival' else original.get('candidate_ids', []))
             if (active is None or active['jewel_id'] is not None
-                    or not cue.get('pickup_id') or cue['pickup_id'] != original.get('pickup_id')
+                    or not cue.get('pickup_id') or cue['pickup_id'] != self._recording_pickup_id(active)
                     or jid not in candidates
                     or reason not in ('recognized_gold_arrival', 'unique_home_departure', 'home_departure_and_return')
-                    or jid in self.captured_ids or cue.get('provisional', True)):
+                    or jid in self.captured_ids or jid in self.recorded_candidate_ids or cue.get('provisional', True)):
                 return  # Late/foreign recovery never opens or replaces a test.
             if (active.get('acid_onset') is not None and
                     (cue.get('ownership_at') is None or cue['ownership_at'] > active['acid_onset'])):
                 return  # Later jewellery cannot inherit an earlier reaction.
             self._confirm_box_identity(active, cue)
             return
-        if jid is not None and jid in self.captured_ids:
+        used=self.captured_ids | self.recorded_candidate_ids
+        candidates={j for j in cue.get('candidate_ids',[]) if isinstance(j,int) and not isinstance(j,bool) and j>0}
+        if ((jid is not None and jid in used) or (jid is None and candidates and candidates<=used)
+                or (jid is None and not candidates and self.jewels and set(self.jewels)<=used)):
+            self._duplicate_pickup(cue,'ALREADY_RECORDED')
             return
         active = self.active
         if active is not None:
             previous_release=cue.get('previous_release') or {}
-            new_trip=previous_release.get('pickup_id')==(active.get('recording_trigger') or {}).get('pickup_id') and bool(previous_release)
-            if new_trip and active['jewel_id'] is not None and active['jewel_id']==jid and active.get('acid_onset') is None:
-                active.setdefault('pickup_extensions',[]).append(copy.deepcopy(active.get('recording_trigger')))
-                active['recording_trigger']=copy.deepcopy(cue)
+            new_trip=previous_release.get('pickup_id')==self._recording_pickup_id(active) and bool(previous_release)
+            assignment=recording_assignment(active)
+            owner=active['jewel_id'] if active['jewel_id'] is not None else assignment.get('recording_candidate_id')
+            if owner is not None and ((jid is None and candidates-used=={owner}) or
+                    (jid==owner and (active['jewel_id'] is not None or new_trip))):
+                # The J4 regression: a rearmed applicator grip had candidate J4
+                # but no confirmed ID. Keep its acid/baseline in the same cycle.
+                if new_trip and cue.get('pickup_id'):
+                    active['current_pickup_id']=cue['pickup_id']
+                    active.setdefault('continued_pickups',[]).append(copy.deepcopy(cue))
+                self._duplicate_pickup(cue,'CURRENT_JEWEL_CONTINUES')
                 return
             # An ambiguous grip cannot take ownership from an active cycle.
             if (jid is None and not new_trip) or active['jewel_id'] == jid and not new_trip or boundary <= active['started']:
@@ -2010,6 +2183,21 @@ class ContinuousMonitor(threading.Thread):
         self._phase('CONTACT_POSSIBLE', 'Recording started near the stone. Checking rubbing evidence.',
                     self.active)
 
+    @staticmethod
+    def _recording_pickup_id(active):
+        if active is None:return None
+        return active.get('current_pickup_id') or (active.get('recording_trigger') or {}).get('pickup_id')
+
+    def _duplicate_pickup(self,cue,reason):
+        self.duplicate_pickups.append(dict(reason=reason,cue=copy.deepcopy(cue),
+            active_cycle=self.active['id'] if self.active is not None else None))
+        self.duplicate_pickups=self.duplicate_pickups[-40:]
+        try:atomic_json(self.directory/'duplicate_pickups.json',self.duplicate_pickups)
+        except OSError:pass  # An audit-write failure cannot reopen a duplicate.
+        self.emit('status',message=('Same jewel candidate: continuing its existing recording and acid reaction clocks.'
+                  if reason=='CURRENT_JEWEL_CONTINUES' else
+                  'Duplicate pickup ignored: these jewel candidates already have a recording in this session.'))
+
     def _confirm_box_identity(self, active, cue):
         """Attach recovered ownership to the existing evidence, once."""
         jid = cue['jewel_id']
@@ -2024,6 +2212,8 @@ class ContinuousMonitor(threading.Thread):
     def step(self, snap):
         ts, frame = snap['timestamp'], snap['frame']
         self._collect_jobs()
+        if self.active is not None and self.active.get('multi_region') is not None:
+            self._multi_drain(self.active)
         if self.recovery_job and self.recovery_job[0].done():
             future, cycle_id = self.recovery_job
             self.recovery_job = None
@@ -2046,8 +2236,11 @@ class ContinuousMonitor(threading.Thread):
         if self.area_job and self.area_job.done():
             job,self.area_job=self.area_job,None
             try:
-                measured_at,cycle_id,area,crop_verifier=job.result()
+                measured = job.result()
+                measured_at,cycle_id,area,crop_verifier=measured[:4]
                 a=self.active
+                if a is not None and a['id']==cycle_id and len(measured)>4:
+                    self._multi_observe(a,measured[5],measured[6],measured[4],measured_at,True)
                 if (a is not None and a['id']==cycle_id and a['acid_onset']==area.onset
                         and (a.get('reaction_end') is None or measured_at<=a['reaction_end'])):
                     a['acid_area']=area
@@ -2105,6 +2298,8 @@ class ContinuousMonitor(threading.Thread):
         previous_generation = self.pose.generation
         clear = (self._geometry_observe(snap) if self.geometry_manager is not None else
                  self.pose.update(frame, ts, stone))
+        if self.reaction_tails or self._independent(self.active) or self.reaction_jobs is not None:
+            self._independent_tick(snap,self.pose.quad,not self.pose.uncertain)
         if self.geometry_manager is not None:
             known=self.geometry_manager.geometry
             stone=tuple(known['bbox']) if known is not None else tuple(self.grip_status['bbox']) if self.grip_status.get('bbox') is not None else None
@@ -2295,12 +2490,14 @@ class ContinuousMonitor(threading.Thread):
                             a['application_verifier']=None
                             a['acid_candidate_events']=[]
                     a['rub_departure']=event
+                    if a.get('multi_region') is not None:
+                        a['multi_region'].rubbing_activity.departure(ts,'EXISTING_DEPARTURE_VERIFICATION')
                     a['post_rub_at']=event['first_observed_at']
                     if event['association']=='UNASSIGNED_ACTIVITY_OBJECT':
                         note='Rubbing departure used provisional object continuity; identity association requires review.'
                         if note not in a['issues']:a['issues'].append(note)
                 if a.get('post_rub_at') is not None and associated is not None and outside_stone(associated.get('box'),stone):
-                    self.release_evidence=dict(pickup_id=(a.get('recording_trigger') or {}).get('pickup_id'),
+                    self.release_evidence=dict(pickup_id=self._recording_pickup_id(a),
                         activity_id=a['id'],box=list(associated['box']),source_timestamp=associated['det_seen'])
                 if a.get('post_rub_at') is None and a['acid_onset'] is None and a.get('baseline_at') is None:
                     self._phase('WAIT_FOR_JEWEL_DEPARTURE',
@@ -2319,10 +2516,12 @@ class ContinuousMonitor(threading.Thread):
                     self._request_baseline_hands(a, frame, local_quad, ts)
             self._promote_live_comparison(a)
             self._update_baseline_visibility(a)
-            if a.get('baseline_at') is not None and a['acid_onset'] is None:
+            multi_active = a.get('multi_region') is not None and a['multi_region'].mode == 'Multi-Region Logic'
+            if not multi_active and a.get('baseline_at') is not None and a['acid_onset'] is None:
                 self._verify_application(a,frame,local_quad,ts,clear,geometry_known)
             if a['acid_onset'] is None and self._inactivity(a,snap,stone,previous_ts):
-                self._finish(ts,'Acid not confirmed after genuine SOP inactivity.',reason='INACTIVITY_TIMEOUT')
+                self._finish(ts,('Activity ended after SOP inactivity; all regional acid observations retained.'
+                                 if multi_active else 'Acid not confirmed after genuine SOP inactivity.'),reason='INACTIVITY_TIMEOUT')
                 return
             reliable_return=self._reliable_return(a,own,returned,ts)
             placement_track = own
@@ -2378,7 +2577,10 @@ class ContinuousMonitor(threading.Thread):
                 if not clear or occupied:
                     self.emit('clearance_advisory',jewel_id=a['jewel_id'],token=a['id'],
                         message=f'Clearance advisory: whole stone clear={bool(clear)}; jewellery box overlap={bool(occupied)}; geometry available={bool(geometry_known)}. Region checks and recording continue.',**advisory)
-            if (contact_armed and not a.get('reference_alignment_uncertain') and not application_pending and a['acid_onset'] is None and a['mask'] is None and a.get('mask_candidate') is None
+            multi_marks = a.get('multi_region') is not None
+            if (contact_armed and not a.get('reference_alignment_uncertain') and not application_pending
+                    and (multi_marks or a['acid_onset'] is None and a['mask'] is None)
+                    and (multi_active or a.get('mask_candidate') is None and a.get('multi_mark_candidate') is None)
                     and self.mask_job is None and geometry_known
                     and ts-self.last_photo >= .5 and a['reference'] is not None):
                 self.last_photo = ts
@@ -2386,6 +2588,14 @@ class ContinuousMonitor(threading.Thread):
                                                 local_quad), a['id'])
             if geometry_known and not application_pending:
                 self._confirm_candidate(a,frame,ts,local_quad)
+                candidate = a.get('multi_mark_candidate')
+                if candidate is not None:
+                    state, reason = validate_mark(candidate,frame,local_quad,ts,a.get('contact_region'),self.placement)
+                    if state == 'VERIFIED':
+                        a['multi_region'].add_marks(candidate['new_mask'],candidate['timestamp'])
+                        self._retain_multi_rub(a,candidate,candidate['new_mask'],'VERIFIED')
+                    if state != 'CHECKING':
+                        a.pop('multi_mark_candidate',None)
             confirmed_mask=a.get('mask')
             if (confirmed_mask is not None and confirmed_mask.get('frame') is not None
                     and confirmed_mask.get('quad') is not None and a['acid_onset'] is None
@@ -2404,6 +2614,8 @@ class ContinuousMonitor(threading.Thread):
                     a['return_frame'], a['return_frame_timestamp'] = frame, ts
                     a['decision_deadline'] = a['returned']+1.
                 a['return_status'] = 'VERIFIED_RETURN'
+                if a.get('multi_region') is not None:
+                    a['multi_region'].rubbing_activity.departure(ts,'EXISTING_VERIFIED_RETURN')
                 if a.get('baseline_at') is None:
                     self._phase('MASK_CHECK', 'Jewel returned and stone centre inside test ROI; checking the new rubbed mask.', a)
             # A changed-mark candidate can start the bed checks after a box cue.
@@ -2447,7 +2659,18 @@ class ContinuousMonitor(threading.Thread):
                               stone=box_of(self.pose.quad), uncertain=False)
                 elif a['mask'] is not None:
                     self.emit('target', jewel_id=a['jewel_id'], token=a['id'], uncertain=True)
-                if a['acid_onset'] is not None:
+                if multi_active and a['multi_region'].tests:
+                    tests=a['multi_region'].tests
+                    observed=sum(t['application_at'] is not None for t in tests)
+                    reacting=any(t['reaction_end'] is not None and ts<t['reaction_end'] for t in tests)
+                    pending=sum(t['state']=='CANDIDATE' for t in tests)
+                    from engines.purity.reaction_jobs import classification_phase
+                    phase=(classification_phase(tests,ts) if self._independent(a) else
+                           'REACTION' if reacting else 'ACID_CANDIDATE' if pending else 'WAIT_FOR_ACID')
+                    self._phase(phase,
+                        f'{observed} acid applications observed; {pending} candidates pending. '
+                        'Individual reaction clocks continue; monitoring the complete stone until activity ends.',a)
+                elif a['acid_onset'] is not None:
                     self._phase('REACTION', 'Acid confirmed once; recording reaction and measuring estimated acid area.', a,
                                 remaining=max(0., a['acid_onset']+5-ts))
                     # Coverage is local evidence; it never shortens or restarts the clock.
@@ -2483,7 +2706,7 @@ class ContinuousMonitor(threading.Thread):
                         self._phase('ACID_CANDIDATE' if provisional else 'WAIT_FOR_ACID',
                             'Recording possible application; checking stone-relative movement and a persistent clear patch.' if provisional else
                             a.get('baseline_instruction','Waiting for acid detection and a clear persistent patch; freshness is recorded in the PDF.'), a)
-                    if (not provisional and a.get('acid_baseline_checked') and ts-a['baseline_at'] >= 2 and self.recovery_job is None and self.detector is not None
+                    if (not multi_active and not provisional and a.get('acid_baseline_checked') and ts-a['baseline_at'] >= 2 and self.recovery_job is None and self.detector is not None
                             and ts-a['last_recovery'] >= 2):
                         a['last_recovery'] = ts
                         self.recovery_job = (self.finish_pool.submit(self._search_recording,
@@ -2503,6 +2726,9 @@ class ContinuousMonitor(threading.Thread):
         remaining_jewels = snap['mode'] == 'ARMING' or any(not tr.get('acid_done') for tr in eligible_tracks)
         scanning = (self.active is not None
                  and self.active['acid_onset'] is None and self.next_pickup is None)
+        multi_scanning = (self.active is not None and self.active.get('multi_region') is not None
+                          and self.active['multi_region'].mode == 'Multi-Region Logic' and self.next_pickup is None)
+        scanning = scanning or multi_scanning
         armed = scanning and self.active.get('baseline_at') is not None
         idle = self.active is None and (remaining_jewels or np.any(self.acid_history.mask))
         measuring = (self.active is not None and self.active['acid_onset'] is not None
@@ -2513,6 +2739,7 @@ class ContinuousMonitor(threading.Thread):
                      and (self.active.get('reaction_end') is None or ts <= self.active['reaction_end'])
                      and self.active.get('acid_area_requests', 0) < 6)
         measuring = measuring and self.next_pickup is None
+        measuring = measuring and not multi_scanning
         interval = .6 if measuring else .18 if scanning else .5
         if (measuring and stone is not None and self.detector is not None
                 and self.area_job is None and self.acid_job is None and ts-self.last_detection>=interval):
@@ -2520,14 +2747,16 @@ class ContinuousMonitor(threading.Thread):
             a['acid_area_requests']=a.get('acid_area_requests',0)+1
             self.last_detection=ts
             self.area_job=self.detector_pool.submit(self._measure_area_job,frame,ts,
-                self.pose.quad.copy(),a['id'],a['acid_area'].fork(),copy.deepcopy(a.get('classification_crop')))
+                self.pose.quad.copy(),a['id'],a['acid_area'].fork(),copy.deepcopy(a.get('classification_crop')),
+                a.get('multi_region') is not None)
         if ((scanning or idle) and stone is not None and self.detector is not None and self.acid_job is None
                 and self.area_job is None
                 and ts-self.last_detection >= interval):
             self.last_detection = ts
             a = self.active
             quad = self.pose.monitoring_quad(stone)
-            baseline_sample = armed and not a.get('acid_baseline_checked', False)
+            baseline_sample = (armed and not a.get('acid_baseline_checked', False)
+                               and not (multi_scanning and a['multi_region'].mode == 'Multi-Region Logic'))
             source, source_ts = frame, ts
             if baseline_sample:
                 source = a['return_frame']
@@ -2552,6 +2781,18 @@ class ContinuousMonitor(threading.Thread):
             self._phase('WAIT_FOR_STONE', 'Waiting for a clear stone to save the before image; recording continues.')
 
     def _finish(self, ts, issue=None, reason=None):
+        tail_end=None
+        if self.active is not None and self.active.get('multi_region') is not None:
+            self._multi_drain(self.active, wait=not self._independent(self.active))
+            session = self.active['multi_region']
+            ends=[t['reaction_end'] for t in session.tests if t.get('application_at') is not None and t.get('reaction_end') is not None]
+            if self._independent(self.active) and reason=='NEXT_JEWEL_PICKUP' and ends and max(ends)>ts:
+                tail_end=max(ends)
+            else:session.close(ts)
+            # Preserve residue for the next recording without transferring IDs.
+            for patch in session.patches:
+                if patch['active'] and session.mode == 'Multi-Region Logic':
+                    self.acid_history.remember_region(patch['mask'].astype(np.uint8)*255,patch['dry'])
         a, self.active = self.active, None
         if a is None:
             return
@@ -2572,11 +2813,16 @@ class ContinuousMonitor(threading.Thread):
             self.recovery_job=None
         if a['jewel_id'] is not None:
             self.captured_ids.add(a['jewel_id'])
+        else:
+            candidate=recording_assignment(a).get('recording_candidate_id')
+            if candidate is not None:self.recorded_candidate_ids.add(candidate)
         a.setdefault('stop_search', threading.Event()).set()
         self.last_capture_end = ts
         if a.get('overlap_trigger_required') and a.get('rubbing_started_at') is None:
             a['issues'].append('No two-frame jewellery overlap inside the stone was observed; rubbing evidence and baseline were not started.')
         if issue:
+            if self._independent(a) and reason=='NEXT_JEWEL_PICKUP':
+                issue='Next jewel pickup closed the activity interval; regional reaction clocks and pending results retain their original ownership.'
             a['issues'].append(issue)
         intervals = []
         for jewel in self.jewels.values():
@@ -2588,11 +2834,21 @@ class ContinuousMonitor(threading.Thread):
         if self.reference is a.get('reference'):
             self.reference = None
         complete = a['acid_onset'] is not None and ts >= a['acid_onset']+5
+        if a.get('multi_region') is not None and a['multi_region'].mode == 'Multi-Region Logic':
+            complete = bool(a['multi_region'].tests) and all(
+                t['reaction_end'] is not None and ts>=t['reaction_end']
+                for t in a['multi_region'].tests if not t.get('merged_into'))
         self._phase('PROCESSING', 'Reaction capture finished; calculating the acid result.' if complete else
                     'Session stopped; saving incomplete test evidence.', a)
         self.emit('captured', jewel_id=a['jewel_id'], token=a['id'], capture_complete=complete)
         self._publish_activity_status(a,'PROCESSING')
-        self._queue_finalization(a)
+        if tail_end is not None:
+            a.update(activity_finished=ts,reaction_monitor_until=tail_end,reaction_tail_only=True)
+            self.journal.finish_interval(a['id'],tail_end)
+            self.reaction_tails[a['id']]=a
+        else:
+            if self._independent(a):self._reaction_worker().submit(a,ts,force=True)
+            self._queue_finalization(a)
 
     @staticmethod
     def _quad_at(a, ts):
@@ -2615,6 +2871,7 @@ class ContinuousMonitor(threading.Thread):
             if self.final_pending>=2:
                 state=dict(a)
                 state.pop('stop_search',None)
+                if self._independent(a):state.pop('multi_observations',None)
                 if self.baseline_hands is not None:
                     state['baseline_hand_observations'] = {
                         ts: job.result() for ts, job in state.pop('baseline_hand_samples', {}).items()
@@ -2684,7 +2941,7 @@ class ContinuousMonitor(threading.Thread):
             self._commit(record)
 
     def _record(self, a):
-        keys = ('jewel_id', 'started', 'returned', 'acid_onset', 'finished', 'rubbing_status',
+        keys = ('current_pickup_id','continued_pickups','classification_mode','activity_finished','reaction_monitor_until','jewel_id', 'started', 'returned', 'acid_onset', 'finished', 'rubbing_status',
                 'mask_status', 'mask_reason', 'identity_status', 'ph_status', 'issues', 'visibility', 'pickup_image',
                 'baseline_at', 'mask_decision_at', 'baseline_start_image', 'phase_events', 'acid_checks',
                 'fresh_acid_status', 'fresh_acid_evidence', 'baseline_acid_detections', 'acid_jewel_association',
@@ -2700,6 +2957,11 @@ class ContinuousMonitor(threading.Thread):
                  'nonblocking_reference','reference_provisional','reference_status','reference_geometry_status','acid_monitoring_started_at',
                  'initial_reference','validated_baseline','pre_departure_acid_events')
         record = {key: a.get(key) for key in keys}
+        if hasattr(self,'experimental_configuration'):
+            record['experimental_configuration']=copy.deepcopy(self.experimental_configuration)
+        record['acid_testing_mode'] = a.get('acid_testing_mode', 'Current Logic')
+        if a.get('multi_region') is not None:
+            record['multi_region'] = a['multi_region'].snapshot(a.get('finished'))
         record['pending_baseline_timestamps']=[item['timestamp'] for item in a.get('pending_baseline_candidates',())]
         record['provisional_reference_timestamps']=[item['timestamp'] for item in a.get('provisional_reference_frames',())]
         record.update(recording_assignment(a))
@@ -2733,8 +2995,10 @@ class ContinuousMonitor(threading.Thread):
                 'PERSISTENT_MODEL_CORNERS_LIMITED_MOTION' if (a.get('geometry_status') or {}).get('geometry')=='VALIDATED_CORNERS' else
                 'PROVISIONAL_LOCALIZATION_NO_PRECISE_ALIGNMENT')
         record['issues'] = list(record.get('issues', []))
-        record['baseline_hand_check'] = self._baseline_quality(a,wait=True)
-        if self.baseline_hands is not None and record['baseline_hand_check']['status'] != 'USABLE_COMPARISON':
+        multi_active = a.get('multi_region') is not None and a['multi_region'].mode == 'Multi-Region Logic'
+        record['baseline_hand_check'] = (dict(status='PER_ACID_TEST',mode='REGION_HAND_LANDMARKS')
+                                         if multi_active else self._baseline_quality(a,wait=True))
+        if not multi_active and self.baseline_hands is not None and record['baseline_hand_check']['status'] != 'USABLE_COMPARISON':
             note = 'Baseline unavailable or obstructed — classification unavailable; available recordings retained for review.'
             if note not in record['issues']:record['issues'].append(note)
         record['acid_detection_confidence'] = ACID_DETECTION_CONFIDENCE
@@ -2816,9 +3080,64 @@ class ContinuousMonitor(threading.Thread):
             verifier.observe(frame,quad,found,ts)
         return verifier
 
+    def _multi_rub_overview(self,a):
+        """Display available source observations independently of acid results."""
+        context=dict(contact_status='CONFIRMED_LIVE' if a.get('live_rub') else 'NOT_CONFIRMED',
+                     mask_status=a.get('mask_evidence_status','NOT_ESTABLISHED'),missing=[])
+        if a.get('rub_image_retention_errors'):context['errors']=list(a['rub_image_retention_errors'])
+        reference=a.get('reference')
+        source=next((a[k] for k in ('mask','unverified_mask','mask_candidate','rejected_mask')
+                     if a.get(k) is not None and a[k].get('frame') is not None),None)
+        def save(name,frame,quad,timestamp):
+            if frame is None or quad is None:
+                context['missing'].append(name.upper()+'_IMAGE_UNAVAILABLE');return
+            try:
+                context[name+'_image']=self._picture(a['directory'],'rubbing_'+name,normalized(frame,quad))
+                context[name+'_at']=timestamp
+            except (OSError,cv2.error) as exc:context.setdefault('errors',[]).append(str(exc))
+        if reference is not None:
+            save('reference',reference.frame,reference.quad,reference.timestamp)
+            first=getattr(a['multi_region'],'first_contact_at',None)
+            context['reference_status']=('PRE_CONTACT_REFERENCE' if first is not None and reference.timestamp<first
+                else 'REFERENCE_TIMING_UNVERIFIED')
+        else:context['missing'].append('REFERENCE_IMAGE_UNAVAILABLE')
+        if source is not None:save('after',source.get('frame'),source.get('quad'),source.get('timestamp'))
+        else:context['missing'].append('AFTER_RUB_IMAGE_UNAVAILABLE')
+        contact=a.get('contact') or {}
+        save('contact',contact.get('frame'),self._quad_at(a,contact['timestamp']) if contact.get('timestamp') is not None else None,
+             contact.get('timestamp'))
+        return context
+
     def _save(self, a):
         # Allow the independent recorder to persist the newest queued evidence.
         self.journal.flush_through(a['finished'])
+        if a.get('multi_region') is not None:
+            session = a['multi_region']
+            a['multi_region_result'] = (self._reaction_worker().finish(a) if self._independent(a) else
+                session.classify(self.journal,self.classifier,self._picture,a['directory']))
+            session.export_rub_evidence(self._picture,a['directory'])
+            a['multi_region_result']=session.snapshot(a['finished'])
+            if session.mode == 'Multi-Region Logic':
+                record = self._record(a)
+                record['multi_region'] = a['multi_region_result']
+                record['schema'] = 'jewel_multi_region_prediction_v1'
+                record['sop_review_status'] = 'REVIEW_REQUIRED'
+                record['classification_status'] = record['multi_region']['result_status']
+                record['acid_status'] = 'MULTI_REGION'
+                record['rubbing_contact_status']='CONFIRMED_LIVE' if a.get('live_rub') else 'NOT_CONFIRMED'
+                record['rubbing_evidence']=self._multi_rub_overview(a)
+                errors=[rub['evidence']['errors'] for rub in session.regions if rub.get('evidence',{}).get('errors')]
+                if record['rubbing_evidence'].get('errors'):errors.append(record['rubbing_evidence']['errors'])
+                if errors:
+                    record['rub_evidence_export_failed']=True
+                    record['issues'].append('Rubbing evidence export failed; source recordings retained for review: '+str(errors))
+                record['capture_complete'] = bool(session.tests) and not record['multi_region']['untested_rub_ids'] and all(
+                    t['classification_status']=='COMPLETE' for t in session.tests if not t.get('merged_into'))
+                record['rubbing_clip'] = self.journal.clip(a['started']-4,a['finished'],a['directory']/'jewel_activity.avi')
+                # One activity clip is shared by all test records.
+                record['acid_clip'] = record['rubbing_clip']
+                self._commit(record)
+                return
         a.setdefault('performance_timings',{})
         recovery_started=time.perf_counter()
         start, end = a['started'], a['finished']
