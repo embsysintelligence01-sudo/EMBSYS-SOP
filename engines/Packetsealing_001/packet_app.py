@@ -24,6 +24,9 @@ def main():
     parser.add_argument("--check-models", action="store_true", help="Load all required models and run a CPU smoke check without a camera")
     parser.add_argument("--smoke-ui", action="store_true", help="Construct the UI and exit without opening a camera")
     parser.add_argument("--check-ocr", action="store_true", help="Test number detector and isolated PaddleOCR; downloads OCR models on first use")
+    from engines.sealing.trigger_modes import MODES
+    parser.add_argument('--manual-connect', action='store_true', help='Choose developer trigger settings before opening the camera')
+    parser.add_argument('--trigger-mode', choices=MODES, default='Current Logic', help='Optional developer trigger; production default remains Current Logic')
     parser.add_argument("--replay", type=Path, help="Check a saved video with real models and deterministic source timestamps")
     parser.add_argument("--replay-report", type=Path, default=ROOT / "outputs/video_replay.json")
     parser.add_argument("--replay-step", type=int, default=6, help="Analyze every Nth video frame (default 6)")
@@ -47,6 +50,7 @@ def main():
         from standalone.models import PacketModels
         from standalone.tracking import TrackingBridge
         from standalone.evidence import ffmpeg_path
+        from engines.sealing.packet_classification import PacketClassifier
         if not hasattr(cv2, "ximgproc"):
             raise RuntimeError("SLIC is unavailable; use .venv-slic.")
         models = PacketModels(asset_dir('packet'))
@@ -61,10 +65,15 @@ def main():
         bridge.close()
         print(f"PASS: 5 packet models, INT8 gold detector, SLIC, ResNet features {features.shape}, FFmpeg {ffmpeg_path()}")
         print(f"Blank-frame smoke result: bag={bag is not None}, strip={strip}, hands_clear={clear}")
-        print("Sealing rule: verified strip removal; no additional closure model required.")
+        classifier = PacketClassifier()
+        if not classifier.ready:
+            raise RuntimeError(str(classifier.info))
+        print(f"Packet classifier ready: {classifier.info['classes']}")
+        print("Sealing rule: sustained sealed classification (hands allowed), or visible strip removal with hands clear.")
         return 0
     app = QtWidgets.QApplication(sys.argv[:1])
-    window = MainWindow(auto_connect=not args.smoke_ui)
+    window = MainWindow(auto_connect=not args.smoke_ui and not args.manual_connect)
+    window.trigger_selector.setCurrentText(args.trigger_mode)
     if args.smoke_ui:
         window.show()
         app.processEvents()

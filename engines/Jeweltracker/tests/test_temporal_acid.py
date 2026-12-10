@@ -154,7 +154,10 @@ class CaptureTests(unittest.TestCase):
                     seq.accept_detections([Detection(BOX,.9)],t)
                 self.now=2.6
                 seq.push(FRAME,self.now)
-                count=len(seq.transition_buffer)
+                # Early-acid monitoring also retains baseline-stage frames.
+                # Only the pouring interval is decoded for normal capture.
+                count=sum(source >= seq.started+seq.baseline_seconds
+                          for source,_ in seq.transition_buffer)
                 decode=tracker.cv2.imdecode
                 def slow_decode(*args,**kwargs):
                     image=decode(*args,**kwargs)
@@ -202,6 +205,10 @@ class CaptureTests(unittest.TestCase):
                 self.assertTrue((Path(result['record_path']).parent/filename).is_file())
             self.assertTrue((Path(result['record_path']).parent/manifest['acid_preview']).is_file())
             self.assertEqual('jewel_acid_prediction_v1',manifest['dataset_version'])
+            self.assertEqual('COMPLETE',manifest['baseline_capture_status'])
+            self.assertEqual(0,manifest['baseline_capture_duplicated_frames'])
+            self.assertEqual(len(seq.baseline_frames),manifest['baseline_capture_used_frame_count'])
+            self.assertIn('offset_seconds',manifest['baseline_frames'][0])
             for phase in ('baseline','transition','observation'):
                 for entry in manifest[phase+'_frames']:
                     self.assertTrue((Path(result['record_path']).parent/entry['path']).is_file())
@@ -446,7 +453,7 @@ class ThreadFlowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app=tracker.QtWidgets.QApplication.instance() or tracker.QtWidgets.QApplication([])
 
-    def run_thread(self, stone_getter=lambda:STONE, cancel_at_baseline=False, precolored=False, cancel_during_ph=False, confirm_ready=True, cancel_waiting=False, ph_enabled=True, cancel_when_hidden=False, lose_at_baseline=False, auto=False):
+    def run_thread(self, stone_getter=lambda:STONE, cancel_at_baseline=False, precolored=False, cancel_during_ph=False, confirm_ready=True, cancel_waiting=False, ph_enabled=True, cancel_when_hidden=False, lose_at_baseline=False, auto=False, baseline_seconds=.1):
         grabber=SimpleNamespace(latest=lambda:(FRAME.copy(),time.time()))
         stone_lost=[False]
         context=dict(jewel_id=2,token='thread-token',batch_id='thread-batch',
@@ -454,6 +461,10 @@ class ThreadFlowTests(unittest.TestCase):
                      stone_getter=lambda:None if stone_lost[0] else stone_getter(),
                      ph_verification_enabled=ph_enabled, auto_test=auto)
         detector=Mock(model_sha256='a'*64);detector.predict.return_value=([Detection(BOX,.95)],1.0)
+        # Supply genuine dry observations before acid. Detection now also runs
+        # during baseline acquisition (the first call is model warm-up).
+        detector.predict.side_effect=lambda *args: (([] if detector.predict.call_count<=3
+                                                    else [Detection(BOX,.95)]),1.0)
         classifier=Mock();classifier.predict.return_value=record()['prediction']
         events,completed,failed=[],[],[]
         thread=AcidTestThread(context,.12)
@@ -479,7 +490,9 @@ class ThreadFlowTests(unittest.TestCase):
              patch('acid_test.integration.OpenVINOOBB',return_value=PaperModel(precolored)) as ph_model, \
              patch('acid_test.integration.OnnxAcidDetector',return_value=detector), \
              patch('acid_test.integration.TemporalMobileNet',return_value=classifier), \
-             patch('acid_test.integration.AcidSequence',side_effect=lambda stone,streak,duration:AcidSequence(stone,streak,.12,.1)):
+             patch('engines.purity.baseline_hands.BaselineHandChecks') as hand_checks, \
+             patch('acid_test.integration.AcidSequence',side_effect=lambda stone,streak,duration:AcidSequence(stone,streak,.12,baseline_seconds)):
+            hand_checks.return_value.reason.return_value=None
             thread.start()
             deadline=time.monotonic()+(8 if auto else 5)
             while thread.isRunning() and time.monotonic()<deadline:
@@ -492,6 +505,17 @@ class ThreadFlowTests(unittest.TestCase):
             if not ph_enabled:
                 ph_model.assert_not_called()
             return events,completed,failed
+
+    def test_early_acid_uses_frozen_baseline_before_two_seconds_complete(self):
+        events,completed,failed=self.run_thread(ph_enabled=False,baseline_seconds=2.)
+        self.assertFalse(failed)
+        self.assertEqual(1,len(completed))
+        capture=completed[0]['result']
+        self.assertEqual('FROZEN_FALLBACK',capture['baseline_capture_status'])
+        self.assertEqual(1,len(capture['baseline_frames']))
+        self.assertLess(capture['baseline_seconds'],2.)
+        self.assertEqual(0,capture['baseline_capture_duplicated_frames'])
+        self.assertNotIn('WAIT_FOR_ACID',[event['phase'] for event in events])
 
     def test_thread_captures_detects_classifies_and_preserves_jewel_id(self):
         events,completed,failed=self.run_thread()

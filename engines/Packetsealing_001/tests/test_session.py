@@ -36,7 +36,33 @@ class SessionTests(unittest.TestCase):
     def test_strip_starts_sealing_and_ocr_despite_unconfirmed_placement(self):
         self.run_session(missing_placement=True)
 
-    def run_session(self, drop_bag_after_baseline=False, with_classifier=False, missing_placement=False, testing_handoff=False):
+    def test_classifier_confirms_sealed_with_hand_and_early_number(self):
+        self.run_session(sealed_with_hands=True)
+
+    def test_stop_on_hidden_strip_exports_incomplete_pdf_and_early_number(self):
+        self.run_session(stop_view='strip_hidden')
+
+    def test_stop_on_backside_exports_incomplete_pdf_and_early_number(self):
+        self.run_session(stop_view='back_side')
+
+    def test_stop_before_identity_assignment_still_exports_number_and_hidden_reason(self):
+        self.run_session(stop_view='strip_hidden', no_assignment=True)
+
+    def test_sealing_classifier_runs_without_bag_or_identity_assignment(self):
+        self.run_session(sealed_with_hands=True, no_assignment=True, no_bag=True)
+
+    def test_enhanced_trigger_recovers_actual_pickup_and_preserves_uncertain_entry(self):
+        self.run_session(trigger_mode='Enhanced Landmark Transfer Logic')
+
+    def test_purity_style_trigger_records_separate_pickup_and_transfer_states(self):
+        self.run_session(trigger_mode='Purity-style Trigger')
+
+    def test_compare_only_preserves_original_placement_results(self):
+        self.run_session(trigger_mode='Compare Only')
+
+    def run_session(self, drop_bag_after_baseline=False, with_classifier=False, missing_placement=False, testing_handoff=False,
+                    sealed_with_hands=False, stop_view=None, no_assignment=False, no_bag=False,
+                    trigger_mode='Current Logic'):
         frame = np.full((240, 400, 3), 225, np.uint8)
         mask = np.zeros(frame.shape[:2], np.uint8)
         mask[50:200, 200:380] = 255
@@ -51,7 +77,7 @@ class SessionTests(unittest.TestCase):
             def prepare(self):
                 self.prepared_at = clock['index']
                 self.preparation_status = 'ready'
-                self.assert_not_sealed = not worker.flow.sealed
+                self.assert_not_sealed = worker.flow is None or not worker.flow.sealed
             def update(self, image, roi, t):
                 if self.first_read_at is None:
                     self.first_read_at = clock['index']
@@ -74,7 +100,8 @@ class SessionTests(unittest.TestCase):
             pickup_event = TrackingBridge.pickup_event
             def __init__(self, roi, previous=None):
                 self.roi = np.asarray(roi, np.int32)
-                self.mode = "LOCKED"
+                self.mode = 'ARMING' if no_assignment else 'LOCKED'
+                self.arm_count, self.stable = 1, .5
                 self.tracks = [tr]
                 self.id_model = Mock(ready=True)
                 self.id_model.decide.return_value = ("jewel", 1, .95, {})
@@ -119,16 +146,29 @@ class SessionTests(unittest.TestCase):
             while (not gold_updates or gold_updates[-1] != timestamp) and time.monotonic() < deadline:
                 time.sleep(.005)
             self.assertEqual(gold_updates[-1], timestamp)
-            if i == 3:
+            if i == 3 and not no_assignment and trigger_mode in ('Current Logic', 'Compare Only'):
                 self.assertTrue(recorders[0].enabled.is_set(), "Pickup must enable recording before the bag exists")
+            if trigger_mode != 'Current Logic':
+                from test_landmark_transfer import hand
+                x = 20. if i < 4 else 100. if i == 4 else 175. if i == 5 else 225. if i == 6 else 250.
+                models.last_hand_observations = (hand(x, 100.),) if 3 <= i <= 8 else ()
+                models.last_hand_frame_id = id(frame)
             self.assertIsNone(context_mask)  # Sealing uses current detections, not a stored reference.
-            observed_bag = bag if i >= 4 and not (drop_bag_after_baseline and 12 <= i < 16) else None
+            observed_bag = bag if not no_bag and i >= 4 and not (drop_bag_after_baseline and 12 <= i < 16) else None
             return observed_bag, "present" if i < 12 else "absent", not (3 <= i <= 8), empty, empty
         models.inspect.side_effect = inspect
+        classifier = Mock(info=dict(status='ready', classes=[
+            'back_side', 'mouth_open', 'strip_present', 'strip_hidden', 'sealed']))
+        def classify(image, observed_bag, *, timestamp=None):
+            i = clock['index']
+            status = ('sealed' if no_bag and sealed_with_hands else 'packet_missing' if observed_bag is None else stop_view if stop_view else
+                      'sealed' if sealed_with_hands or i >= 12 else 'strip_present')
+            return dict(status=status, confidence=.98, input_scope='full_frame', evidence_fresh=True)
+        classifier.classify.side_effect = classify
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            worker = PacketWorker("controlled-source", [(0, 0), (399, 0), (399, 239), (0, 239)])
+            worker = PacketWorker("controlled-source", [(0, 0), (399, 0), (399, 239), (0, 239)], trigger_mode=trigger_mode)
             if testing_handoff:
                 from types import SimpleNamespace
                 worker.handoff = dict(worker=SimpleNamespace(camera=None), testing=dict(
@@ -169,6 +209,9 @@ class SessionTests(unittest.TestCase):
                 def latest(self, after):
                     clock["index"] += 1
                     i = clock["index"]
+                    if stop_view and i >= 16:
+                        worker.stop()
+                        return None, None
                     if i > 32:  # Allow packet reappearance, settling, absence checks and OCR.
                         raise AssertionError("Automatic session did not reach sealing completion")
                     t = started + i * .3
@@ -183,17 +226,64 @@ class SessionTests(unittest.TestCase):
                 recorders.append(recorder)
                 return recorder
             with patch("standalone.app.ROOT", root), patch("standalone.app.PacketModels", return_value=models), \
+                 patch("standalone.app.PacketClassifier", return_value=classifier), \
                  patch("standalone.app.PacketOCR", OCR), \
                  patch("standalone.app.TrackingBridge", Tracker), patch("standalone.app.Recorder", side_effect=recorder_factory), \
                  patch("standalone.app.make_grabber", return_value=Grabber()):
                 worker.run()
             self.assertEqual(errors, [])
             self.assertTrue(worker.ocr.assert_not_sealed)
-            self.assertLess(worker.ocr.prepared_at, worker.ocr.first_read_at)
+            self.assertLessEqual(worker.ocr.prepared_at, worker.ocr.first_read_at)
+            self.assertLess(worker.ocr.first_read_at, 4)  # Before packet visibility/sealing.
             self.assertTrue(capture_flags[0])
             self.assertEqual(len(exports), 1)
             result = exports[0]
+            self.assertEqual(result['packet_number']['status'], 'confirmed')
+            self.assertEqual(result['packet_number']['text'], 'PC123456')
+            self.assertTrue((Path(result['directory'])/'packet_number_crop.jpg').is_file())
+            if stop_view:
+                self.assertFalse(result['sealed'])
+                self.assertFalse(result['strip_removed'])
+                self.assertIn(stop_view, result['packet_visibility_observations'])
+                import subprocess
+                pdf_text = subprocess.check_output(['pdftotext', str(Path(result['directory'])/'report.pdf'), '-'], text=True)
+                self.assertIn('Sealing not verified', pdf_text)
+                self.assertIn('strip area hidden' if stop_view == 'strip_hidden' else 'packet backside facing camera', pdf_text)
+                self.assertIn('PC123456', pdf_text)
+                return
+            if no_assignment:
+                self.assertTrue(result['sealed'])
+                self.assertEqual(result['sealing_method'], 'classifier_confirmed')
+                self.assertEqual(result['jewels'], [])
+                self.assertTrue(result['unassigned_identity'])
+                return
             self.assertTrue(result["sealed"], worker.flow.jewels[1].note)
+            self.assertLess(result['packet_number']['confirmed_at'], result['sealing_ended_at'])
+            if trigger_mode != 'Current Logic':
+                self.assertEqual(result['trigger_mode'], trigger_mode)
+                self.assertTrue((Path(result['directory'])/'transfer_diagnostics.jsonl').is_file())
+                if trigger_mode == 'Compare Only':
+                    self.assertEqual(result['jewels'][0]['status'], INSIDE)
+                    self.assertEqual(result['trigger_comparison']['active_logic'], 'Current Logic')
+                    self.assertFalse(result['jewels'][0]['trigger_state'])
+                else:
+                    record = result['jewels'][0]
+                    self.assertEqual(record['trigger_state']['pickup'], 'VERIFIED')
+                    self.assertEqual(record['trigger_state']['placement'], 'UNVERIFIED')
+                    self.assertNotEqual(record['status'], INSIDE)
+                    onset = record['pickup_evidence']
+                    self.assertEqual(onset['status'], 'observed')
+                    self.assertLess(onset['timestamp'], record['interaction_at'])
+                    self.assertTrue((Path(result['directory'])/onset['frame']).is_file())
+                    import subprocess
+                    text = subprocess.check_output(['pdftotext', str(Path(result['directory'])/'report.pdf'), '-'], text=True)
+                    self.assertIn('Jewellery transfer | Developer evidence', text)
+                    self.assertIn('Placement: UNVERIFIED', text)
+                return
+            if sealed_with_hands:
+                self.assertEqual(result['sealing_method'], 'classifier_confirmed')
+                self.assertFalse(result['classifier_confirmation']['hands_clear'])
+                self.assertFalse(result['strip_removed'])
             if with_classifier:
                 self.assertTrue(any(s.get('packet_opening',{}).get('label')=='OPEN_SIDE' for s in states))
                 self.assertEqual(result['packet_opening_model']['status'],'ready')
@@ -240,13 +330,16 @@ class SessionTests(unittest.TestCase):
                 self.assertTrue((directory / name).is_file(), name)
             self.assertEqual((directory / ".working").exists(),missing_placement)
             if drop_bag_after_baseline:
-                missing = [s for s in states if s.get('sealing_diagnostic', {}).get('blocker') == 'packet_not_detected']
+                missing = [s for s in states if s.get('sealing_diagnostic', {}).get('blocker') == 'packet_missing']
                 self.assertTrue(missing)
                 self.assertTrue(all(s['sealing_diagnostic']['absent_hits'] == 0 for s in missing))
                 self.assertTrue(states[-1]['packet'])
                 self.assertFalse(states[-1]['seal_context'])
-                self.assertTrue(states[-1]['strip_removed'])
-                self.assertEqual(result['sealing_method'], 'strip_removal_inferred')
+                # The classifier may finish first while a reappearing packet is
+                # still settling. It still needs fresh evidence after the gap.
+                self.assertGreaterEqual(result['sealing_ended_at'], started+16*.3+1.)
+                self.assertTrue(all(s['sealing_diagnostic']['classifier_hits'] == 0 for s in missing))
+                self.assertIn(result['sealing_method'], ('strip_removal_inferred', 'classifier_confirmed'))
 
 
 if __name__ == "__main__":

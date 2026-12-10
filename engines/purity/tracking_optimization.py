@@ -22,6 +22,7 @@ TRACKING_MODES=('Current Logic','SLIC Cache Optimization','Dynamic Active/Restin
                 'Complete Optimized Tracking','Compare Mode')
 ACID_MODES=('Current Logic','Multi-Region Logic','Compare Only')
 from engines.purity.reaction_jobs import CLASSIFICATION_MODES
+from engines.purity.selective_recovery import RECOVERY_MODES, COMPRESSION_MODES
 
 
 @dataclass(frozen=True)
@@ -30,12 +31,16 @@ class ExperimentalConfiguration:
     acid_mode: str='Current Logic'
     profiling: bool=False
     classification_mode: str='Current Logic'
+    recovery_mode: str=RECOVERY_MODES[0]
+    compression_mode: str=COMPRESSION_MODES[0]
 
     def __post_init__(self):
         if self.tracking_mode not in TRACKING_MODES:raise ValueError('Unknown tracking mode')
         if self.acid_mode not in ACID_MODES:raise ValueError('Unknown acid mode')
         if not isinstance(self.profiling,bool):raise ValueError('Profiling must be a boolean')
         if self.classification_mode not in CLASSIFICATION_MODES:raise ValueError('Unknown classification mode')
+        if self.recovery_mode not in RECOVERY_MODES:raise ValueError('Unknown recovery mode')
+        if self.compression_mode not in COMPRESSION_MODES:raise ValueError('Unknown compression mode')
 
     def manifest(self):
         return dict(asdict(self),live_tracking_mode=(

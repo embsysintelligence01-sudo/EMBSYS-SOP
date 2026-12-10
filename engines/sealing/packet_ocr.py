@@ -1,4 +1,4 @@
-"""Prepare OCR during sealing; capture the number afterward in an isolated interpreter."""
+"""Capture packet numbers independently of sealing in an isolated interpreter."""
 from model_registry import model_path, asset_dir, resolve_model
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -190,12 +190,12 @@ class PacketOCR:
         accepted = None
         if self.prepare_future is not None:
             if not self.prepare_future.done():
-                self.result['message'] = 'Packet sealed; OCR is loading in the background. Show its number clearly.'
+                self.result['message'] = 'OCR is loading in the background. Show its number clearly.'
                 return self.result, None
             try:
                 self.prepare_future.result()
             except Exception as exc:
-                self.result.update(status='error', message=f'Packet sealed; OCR unavailable: {exc}. Finish / Save retains the session.')
+                self.result.update(status='error', message=f'OCR unavailable: {exc}. Finish / Save retains the session.')
                 return self.result, None
         if self.future is not None and self.future.done():
             try:
@@ -204,13 +204,13 @@ class PacketOCR:
                     confirmed = self.consensus.observe(read['text'], read['confidence'], read['t'])
                     self.result.update(status="confirmed" if confirmed else "reading", text=self.consensus.text,
                                        confidence=self.consensus.confidence,
-                                       message=("Packet number confirmed. Saving PDF and videos." if confirmed else
+                                       message=("Packet number confirmed and retained." if confirmed else
                                                 "Rotate/show the packet number clearly; waiting for three matching reads."))
                     if confirmed:
                         self.result['confirmed_at'] = read['t']
                         accepted = read
             except Exception as exc:
-                self.result.update(status="error", message=f"Packet sealed; OCR unavailable: {exc}. Finish / Save retains the session.")
+                self.result.update(status="error", message=f"OCR unavailable: {exc}. Finish / Save retains the session.")
             self.future = None
         if self.result['status'] not in ('confirmed', 'error') and self.future is None and t-self.last_submit >= .6:
             self.last_submit = t

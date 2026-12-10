@@ -9,6 +9,8 @@ import os
 import threading
 from contextlib import contextmanager
 import shutil
+import subprocess
+import tempfile
 import uuid
 import time
 
@@ -57,6 +59,7 @@ class FrameJournal:
         self.last_persisted_at = None
         self.total_written = 0
         self.closed = False
+        self.copy_jpeg_packets = False
         self.thread = threading.Thread(target=self._write, name='evidence-recorder', daemon=True)
         self.thread.start()
 
@@ -193,32 +196,67 @@ class FrameJournal:
         output.parent.mkdir(parents=True, exist_ok=True)
         if not entries:
             return dict(path=None, requested_start=start, requested_end=end, frames=0)
-        first = self.read(entries[0])
-        h, w = first.shape[:2]
         # Match playback to the observed time span when CPU/disk sampling is
         # below target FPS. Otherwise a seven-second capture plays too quickly.
         span = max(1/self.fps, min(end, entries[-1]['timestamp']+1/self.fps)-entries[0]['timestamp'])
         playback_fps = len(entries)/span
-        writer = cv2.VideoWriter(str(output), cv2.VideoWriter_fourcc(*'MJPG'), playback_fps, (w, h))
-        if not writer.isOpened():
-            raise OSError('Could not open evidence clip writer')
-        written = []
-        try:
-            for entry in entries:
-                image = self.read(entry)
-                if image.shape != first.shape:
-                    raise OSError('Evidence frame dimensions changed; clip incomplete')
-                writer.write(image)
-                written.append(entry['timestamp'])
-        finally:
-            writer.release()
+        copied = self.copy_jpeg_packets and self._mux_jpegs(entries, output, playback_fps)
+        if not copied:
+            first = self.read(entries[0])
+            h,w = first.shape[:2]
+            writer = cv2.VideoWriter(str(output), cv2.VideoWriter_fourcc(*'MJPG'), playback_fps, (w,h))
+            if not writer.isOpened():
+                raise OSError('Could not open evidence clip writer')
+            try:
+                for entry in entries:
+                    image = self.read(entry)
+                    if image.shape != first.shape:
+                        raise OSError('Evidence frame dimensions changed; clip incomplete')
+                    writer.write(image)
+            finally:
+                writer.release()
+        written = [entry['timestamp'] for entry in entries]
         result = dict(path=str(output), requested_start=start, requested_end=end,
                       actual_start=written[0] if written else None,
                       actual_end=written[-1] if written else None,
                       frames=len(written), timestamps=written, playback_fps=playback_fps,
-                      playback_seconds=len(written)/playback_fps)
+                      playback_seconds=len(written)/playback_fps,
+                      source_codec_path='JPEG_PACKET_COPY' if copied else 'MJPEG_REENCODE')
         atomic_json(output.with_suffix('.json'), result)
         return result
+
+    def _mux_jpegs(self, entries, output, fps):
+        """Build the evidence AVI from existing JPEG packets without re-encoding."""
+        from evidence_archive import encoder_available
+        exe=encoder_available()
+        if not exe or any(e['shape']!=entries[0]['shape'] for e in entries):
+            return False
+        temp=output.with_name(output.stem+'.packets.avi')
+        try:
+            # A file-backed stream keeps memory bounded and gives subprocess
+            # timeout handling ownership of the complete mux operation.
+            with tempfile.TemporaryFile(dir=output.parent) as stream:
+                for entry in entries:
+                    with (self.directory/entry['file']).open('rb') as source:
+                        shutil.copyfileobj(source,stream)
+                stream.seek(0)
+                command=[exe,'-v','error','-xerror','-y','-f','image2pipe','-framerate',f'{fps:.9f}',
+                         '-c:v','mjpeg','-i','pipe:0','-c:v','copy','-f','avi',str(temp)]
+                completed=subprocess.run(command,stdin=stream,capture_output=True,timeout=25)
+            if completed.returncode!=0 or not temp.is_file() or not temp.stat().st_size:
+                return False
+            cap=cv2.VideoCapture(str(temp),cv2.CAP_FFMPEG)
+            try:
+                if not cap.isOpened() or int(cap.get(cv2.CAP_PROP_FRAME_COUNT))!=len(entries):
+                    return False
+            finally:
+                cap.release()
+            temp.replace(output)
+            return True
+        except (OSError,subprocess.TimeoutExpired):
+            return False
+        finally:
+            temp.unlink(missing_ok=True)
 
     def close(self):
         with self.offer_lock:

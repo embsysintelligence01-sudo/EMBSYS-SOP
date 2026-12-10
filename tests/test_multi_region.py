@@ -156,6 +156,19 @@ class MultiRegionTests(unittest.TestCase):
         self.assertIn('MISSING_LOCAL_BASELINE',result['acid_tests'][1]['uncertainties'])
         self.assertEqual('COMPLETE',result['acid_tests'][0]['classification_status'])
 
+    def test_early_acid_classifies_with_one_frozen_real_baseline(self):
+        for ts in (0.,.2,.4,.6,.8): self.observe(ts)
+        for ts in np.arange(1.,6.3,.2): self.observe(round(float(ts),3),(0,))
+        result,classifier=self.finish(6.3)
+        test=result['acid_tests'][0]
+        self.assertEqual('COMPLETE',test['classification_status'])
+        self.assertEqual('FROZEN_FALLBACK',test['baseline_capture_status'])
+        self.assertEqual(1,test['frame_counts']['baseline'])
+        self.assertEqual(0,test['baseline_capture_duplicated_frames'])
+        self.assertLess(test['baseline_capture_timestamps'][0],test['candidate_at'])
+        self.assertEqual(1,classifier.predict.call_count)
+        self.assertEqual(1,len(classifier.predict.call_args.args[0]))
+
     def test_hand_obstruction_is_independent_per_reaction(self):
         self.baseline()
         for ts in np.arange(3,8.3,.2):

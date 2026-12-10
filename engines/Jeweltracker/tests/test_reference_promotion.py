@@ -126,11 +126,11 @@ class ReferencePromotionTests(unittest.TestCase):
             for ts in np.arange(102.2,117.8,.5):
                 m.journal.offer(scene(),float(ts));m.journal.queue.join()
             a.update(acid_onset=118,detector_bbox=DETECTION['bbox'],acid_source_quad=QUAD,finished=123)
-            original_check=m._baseline_hand_check
-            def check(activity,wait=False):
-                actual=original_check(activity,wait)
-                return lambda support,ts:'BASELINE_HAND_OVER_ACID_ROI' if ts<116 else actual(support,ts)
-            with patch.object(m,'_baseline_hand_check',side_effect=check):
+            original_check=m._comparison_obstruction
+            def check(activity,image,support,ts,wait=False):
+                if ts<116:return 'BASELINE_HAND_OVER_ACID_ROI'
+                return original_check(activity,image,support,ts,wait)
+            with patch.object(m,'_comparison_obstruction',side_effect=check):
                 m._repair_classification_baseline(a)
             self.assertGreaterEqual(a['validated_baseline']['timestamp'],116)
             self.assertLess(a['validated_baseline']['timestamp'],118)
@@ -139,7 +139,6 @@ class ReferencePromotionTests(unittest.TestCase):
     def test_full_finalizer_runs_existing_classifier_using_repaired_reference(self):
         with monitor_case() as (m,events):
             a,original,contents=self.prepare(m)
-            m.backup_config['enabled']=False
             for i in range(142):
                 ts=100+i*.1
                 m.journal.offer(scene(acid=ts>=109),ts);m.journal.queue.join()

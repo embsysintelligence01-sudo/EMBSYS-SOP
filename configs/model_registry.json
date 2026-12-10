@@ -1505,6 +1505,28 @@
       "stages": [
         "releasing"
       ]
+    },
+    "sealing.classification": {
+      "path": "models/sealing/classification/sealing.onnx",
+      "sha256": "d8ca44f45b80993eabcdcf7ea04afe5425fbfa1a3e62fbe8b5314c927aa432eb",
+      "bytes": 16823773,
+      "format": "onnx",
+      "original": "models/sealing/classification/sealing.onnx",
+      "runtime": "ONNX Runtime CPU",
+      "stages": [
+        "packet"
+      ]
+    },
+    "sealing.classification.classes": {
+      "path": "models/sealing/classification/classes.json",
+      "sha256": "f3295bea4b8efdeab971b825769593ec953763298e6ca24bd31a22e96601085b",
+      "bytes": 90,
+      "format": "json",
+      "original": "models/sealing/classification/classes.json",
+      "runtime": "local asset",
+      "stages": [
+        "packet"
+      ]
     }
   },
   "aliases": {

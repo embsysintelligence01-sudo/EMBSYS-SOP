@@ -22,6 +22,18 @@ def trigger(ids):
 
 
 class RecordingAssignmentTests(unittest.TestCase):
+    def test_manifest_and_begin_preserve_grip_photo_when_crop_is_missing(self):
+        with monitor_case() as (m,events):
+            value=snap(100)
+            m._new_cycle(None,value,100,recording_trigger=trigger([]))
+            begin=next(data for kind,data in events if kind=='begin')
+            np.testing.assert_array_equal(value['frame'],begin['pickup_photo'])
+            record=m._record(m.active)
+            self.assertEqual(record['pickup_image'],record['recording_jewel_image'])
+            self.assertEqual('GRIP_TRIGGER_FALLBACK',record['recording_jewel_image_source'])
+            self.assertTrue(Path(record['recording_jewel_image']).is_file())
+            self.assertEqual('UNASSIGNED',record['recording_assignment'])
+
     def test_multi_candidate_recovery_updates_existing_cycle_even_during_reaction(self):
         with monitor_case() as (m, events):
             start = dict(trigger([1, 2]), pickup_id='0:1', event='pickup')
@@ -221,6 +233,47 @@ class ProvisionalRecordingUITests(unittest.TestCase):
         self.assertIsNone(tr.acid_result)
         self.assertIsNone(self.worker.continuous_pending_id)
         self.assertFalse(tr.done)
+
+    def test_missing_jewel_crop_shows_grip_photo_without_claiming_identity(self):
+        tr=self.worker.tracks[0];tr.thumb=None
+        photo=np.full((20,20,3),90,np.uint8)
+        self.worker.continuous_event('begin',jewel_id=None,token='photo',pickup_photo=photo,**self.assignment)
+        self.assertFalse(self.window.table.cellWidget(0,1).pixmap().isNull())
+        self.assertIn('segmentation unavailable',self.window.table.cellWidget(0,1).toolTip())
+        self.assertIsNone(tr.acid_result)
+        self.assertFalse(tr.rubbed)
+
+    def test_clear_stone_photo_is_replaced_by_confirmed_mask(self):
+        self.begin()
+        fallback=np.full((20,20,3),70,np.uint8)
+        self.worker.continuous_event('rub_photo',jewel_id=None,token='candidate',photo=fallback,
+            source='CLEAR_STONE_FALLBACK',**self.assignment)
+        self.assertIn('not confirmed',self.window.table.item(0,2).text())
+        self.assertIs(fallback,self.worker.tracks[0].rub_fallback_img)
+        mask_photo=np.full((20,20,3),150,np.uint8)
+        self.worker.continuous_event('mask',jewel_id=None,token='candidate',photo=mask_photo,mask=None,**self.assignment)
+        rows=[];self.worker.jewel_table.connect(rows.append);self.worker.emit_jewel_table()
+        self.assertIs(mask_photo,rows[-1][0][3])
+        self.assertFalse(self.worker.tracks[0].rubbed)
+
+    def test_grip_without_any_candidate_has_an_unassigned_photo_row(self):
+        photo=np.full((20,20,3),90,np.uint8)
+        self.worker.continuous_event('begin',jewel_id=None,token='unknown',pickup_photo=photo,
+            recording_assignment='UNASSIGNED',recording_candidate_id=None)
+        self.assertEqual(3,self.window.table.rowCount())
+        self.assertEqual('Unassigned',self.window.table.item(2,0).text())
+        self.assertFalse(self.window.table.cellWidget(2,1).pixmap().isNull())
+        self.assertTrue(all(tr.acid_result is None for tr in self.worker.tracks))
+
+    def test_unassigned_photo_moves_to_recovered_identity_without_extra_row(self):
+        photo=np.full((20,20,3),90,np.uint8)
+        self.worker.continuous_event('begin',jewel_id=None,token='unknown',pickup_photo=photo,
+            recording_assignment='UNASSIGNED',recording_candidate_id=None)
+        self.worker.continuous_event('identity_confirmed',jewel_id=2,token='unknown',
+            recording_assignment='CONFIRMED',recording_candidate_id=None)
+        self.assertEqual(2,self.window.table.rowCount())
+        self.assertIs(photo,self.worker.tracks[1].pickup_fallback_img)
+        self.assertEqual(2,self.worker.tracks[1].acid_result['jewel_id'])
 
     def test_identity_confirmation_keeps_cycle_and_accepts_its_final_result(self):
         self.begin()

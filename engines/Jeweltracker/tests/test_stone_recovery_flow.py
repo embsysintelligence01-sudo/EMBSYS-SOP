@@ -234,6 +234,8 @@ class IndependentFlowTests(unittest.TestCase):
         with monitor_case() as (m,events):
             m.step(snap(100,held=1));a=m.active
             a.update(finished=101,reference_alignment_uncertain=True,performance_timings={})
+            from backup_recovery import configuration
+            m.backup_config=configuration({'enabled':True})
             m.backup_worker=Mock()
             m.backup_worker.analyze.return_value=dict(status='VERIFIED',timings={},
                 rub=dict(mask='unverified-old-reference.png'))

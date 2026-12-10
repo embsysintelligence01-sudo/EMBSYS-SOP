@@ -16,9 +16,44 @@ from test_sop_revision import monitor_case,snap
 from test_continuous_testing import scene,QUAD
 from test_acid_application import DETECTION
 from test_landmark_baseline import FakeHands
+from test_landmark_baseline import completed
 
 
 class BaselineHandoffTests(unittest.TestCase):
+    def test_unverified_reference_is_replaced_using_later_acid_region(self):
+        with monitor_case() as (monitor,events):
+            monitor.enable_geometry_manager()
+            monitor.baseline_hands=Mock()
+            monitor._new_cycle(3,snap(100),100)
+            attempt=monitor.active
+            attempt['post_rub_contact_at']=100.1
+            monitor._baseline(attempt,scene(),100.2,QUAD,source='PROVISIONAL_TRACKING_UNCERTAINTY')
+            self.assertFalse(any(kind=='baseline' for kind,_ in events))
+            self.assertIsNone(monitor._application_verifier(attempt))
+            attempt['post_rub_at']=100.5
+            detector={**DETECTION,'bbox':(125,105,145,136)}
+            attempt['possible_acid_events']=[dict(timestamp=101.,baseline_cutoff_eligible=True)]
+            corner=np.zeros((256,256),bool)
+            corner[:50,:50]=True
+            for timestamp in (100.55,100.8,101.):
+                frame=scene(acid=timestamp>=101.)
+                attempt['poses'].append((timestamp,QUAD.copy()))
+                monitor.journal.offer(frame,timestamp)
+                attempt.setdefault('baseline_candidates',[]).append(
+                    dict(timestamp=timestamp,image=normalized(frame,QUAD)))
+                obstruction=np.ones_like(corner) if timestamp==100.55 else corner
+                attempt['baseline_hand_samples'][timestamp]=completed(dict(status='OBSERVED',mask=obstruction))
+            monitor.journal.queue.join()
+            # With no known region, the hand at the corner still prevents a
+            # whole-stone baseline. The later detector box can localize it.
+            monitor._promote_live_comparison(attempt)
+            self.assertEqual(100.2,attempt['baseline_at'])
+            monitor._promote_live_comparison(attempt,detector['bbox'],QUAD)
+            self.assertEqual(100.8,attempt['baseline_at'])
+            self.assertFalse(attempt['reference_provisional'])
+            self.assertEqual(100.2,attempt['initial_reference']['timestamp'])
+            self.assertEqual([100.8],[data['timestamp'] for kind,data in events if kind=='baseline'])
+
     def prepare(self,m):
         checks=BaselineHandChecks(lambda:FakeHands());self.addCleanup(checks.close)
         m.enable_hand_baselines(checks);m.step(snap(100,held=1));a=m.active

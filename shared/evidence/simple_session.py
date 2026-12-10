@@ -8,6 +8,8 @@ import hashlib
 import json
 import os
 import shutil
+from subprocess import TimeoutExpired
+from functools import lru_cache
 
 from compact_evidence import media_info, run_encoder, ArchiveReviewRequired
 from evidence_archive import (RetentionPolicy, SessionGuard, checked_local, digest,
@@ -15,9 +17,29 @@ from evidence_archive import (RetentionPolicy, SessionGuard, checked_local, dige
                               sync_directory, tree_bytes, validate_pdf)
 
 
-def encode_budgeted(source, output, budget, policy, exe):
+@lru_cache(maxsize=4)
+def intel_encoder(exe):
+    """Use a real encode probe. Listing an encoder does not prove GPU access."""
+    device='/dev/dri/renderD128'
+    if not Path(device).exists():
+        return None
+    for codec, initialization in (
+        ('h264_vaapi', ['-init_hw_device',f'vaapi=va:{device}','-filter_hw_device','va']),
+        ('h264_qsv', ['-init_hw_device',f'vaapi=va:{device}','-init_hw_device','qsv=qs@va','-filter_hw_device','qs']),
+    ):
+        try:
+            run_encoder([exe,'-nostdin','-v','error',*initialization,'-f','lavfi',
+                         '-i','color=s=128x128:r=10:d=0.2','-vf','format=nv12,hwupload',
+                         '-c:v',codec,'-f','null','-'],timeout=5)
+            return codec,tuple(initialization)
+        except (OSError, TimeoutExpired):
+            continue
+    return None
+
+
+def encode_budgeted(source, output, budget, policy, exe, *, prefer_hardware=False, source_info=None):
     """Single-pass MPEG-4/Xvid AVI; never use the fragile low-rate pass-2 path."""
-    info = media_info(source)
+    info = source_info if source_info is not None else media_info(source)
     if budget < 50_000:
         raise ArchiveReviewRequired('PDF leaves insufficient space for both clips; originals retained')
     scale = min(1., 1280 / max(info['width'], info['height']))
@@ -26,17 +48,32 @@ def encode_budgeted(source, output, budget, policy, exe):
     fps = min(10., info['fps'])
     filters = f'scale={width}:{height}:flags=lanczos,setsar=1,fps={fps:.9f}'
     bitrate = int(budget * .92 * 8 / info['duration_seconds'])
+    hardware = intel_encoder(exe) if prefer_hardware else None
+    if hardware is not None:
+        codec,initialization=hardware
+        try:
+            run_encoder([exe,'-nostdin','-v','error','-y',*initialization,'-threads','1',
+                         '-i',str(source),'-an','-vf',filters+',format=nv12,hwupload',
+                         '-c:v',codec,'-b:v',str(max(1,bitrate)),'-filter_threads','1',
+                         '-f','avi',str(output)],timeout=45)
+            encoded=media_info(output)
+            if (abs(encoded['duration_seconds']-info['duration_seconds'])<=max(.25,2/fps)
+                    and output.stat().st_size<=budget):
+                return codec
+        except (OSError, TimeoutExpired):
+            pass
+        output.unlink(missing_ok=True)
     for _ in range(3):
         run_encoder([exe, '-nostdin', '-v', 'error', '-y', '-threads', '1',
             '-i', str(source), '-an', '-vf', filters, '-c:v', 'mpeg4',
             '-b:v', str(max(1,bitrate)),
             '-threads', str(policy.encoder_threads), '-filter_threads', '1',
-            '-pix_fmt', 'yuv420p', '-vtag', 'XVID', '-f', 'avi', str(output)])
+            '-pix_fmt', 'yuv420p', '-vtag', 'XVID', '-f', 'avi', str(output)],timeout=60)
         encoded = media_info(output)  # Decode the entire output before accepting it.
         if abs(encoded['duration_seconds'] - info['duration_seconds']) > max(.25, 2 / fps):
             raise ArchiveReviewRequired('Compressed clip duration changed; originals retained')
         if output.stat().st_size <= budget:
-            return
+            return 'mpeg4'
         # MPEG-4 can substantially overshoot at low rates. Leave enough room
         # for intra frames and AVI overhead on the next bounded attempt.
         bitrate = int(bitrate * budget / output.stat().st_size * .75)
@@ -76,7 +113,9 @@ def _publish_and_clean(root, stage, commit):
                 and not record.get('prediction') and not record.get('temporal_training_capture')):
             preserve_incomplete_capture(manifest)
     keep = {Path(name).parts[0] for name in commit['files']}
-    keep.update({stage.name, '.recording.lock', '.evidence.lock', 'pending_review', 'packet_sealing', 'stone_state.json'})
+    keep.update({stage.name, '.recording.lock', '.evidence.lock', 'pending_review', 'packet_sealing',
+                 'stone_state.json','pipeline_performance.jsonl','compression_performance.jsonl',
+                 'experimental_configuration.json','observations'})
     for path in root.iterdir():
         if path.name not in keep:
             if path.is_dir() and not path.is_symlink():
@@ -84,7 +123,8 @@ def _publish_and_clean(root, stage, commit):
             else:
                 path.unlink()
     # Only canonical output files may remain inside the jewel directories.
-    for name in keep - {stage.name, '.recording.lock', '.evidence.lock', 'report.pdf', 'pending_review', 'packet_sealing'}:
+    for name in keep - {stage.name, '.recording.lock', '.evidence.lock', 'report.pdf',
+                        'pending_review', 'packet_sealing', 'observations'}:
         folder = root / name
         for path in sorted(folder.rglob('*'), key=lambda p: len(p.parts), reverse=True):
             if path.is_file() and path.relative_to(root).as_posix() not in commit['files']:

@@ -6,6 +6,7 @@ Ambiguous spreading/residue is evidence, never proof of another dose.
 from collections import deque
 import cv2
 import numpy as np
+from engines.purity.baseline_capture import lock_baseline
 
 from engines.purity.acid_freshness import normalized, footprint, changed_pixels
 from engines.purity.acid_application import (AcidApplicationVerifier, acid_roi_support,
@@ -541,7 +542,6 @@ class MultiRegionSession:
             support = acid_roi_support(footprint(detector_box,source_quad))
             stages=[];times=[];rejected=[]
             baseline_end=min(test['baseline_at']+2,test['candidate_at'],onset)
-            test['baseline_capture_status']='COMPLETE' if baseline_end-test['baseline_at']>=1.9 else 'INCOMPLETE_EARLY_APPLICATION'
             test['classification_baseline_window']=[test['baseline_at'],baseline_end]
             test['classification_application_window']=[baseline_end,onset]
             test['classification_reaction_window']=[onset,onset+5]
@@ -569,6 +569,9 @@ class MultiRegionSession:
                     if crop.size: crops.append(crop);selected.append(ts)
                 stages.append(crops);times.append(selected)
             baseline,application,reaction=stages
+            baseline,times[0],capture=lock_baseline(baseline,times[0],cutoff=baseline_end,window_start=test['baseline_at'])
+            stages[0]=baseline
+            test.update(capture)
             if not application and test.get('application_crop') is not None and test['application_crop'].size:
                 # A source camera frame need not coincide with a journal tick.
                 application.append(test['application_crop'].copy())

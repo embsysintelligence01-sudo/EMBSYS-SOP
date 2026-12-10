@@ -12,10 +12,12 @@ stone-risk, weight and thread sections are omitted. After all results, Packet
 Sealing + OCR continues with the same jewel identities and saves linked evidence.
 """
 from shared.paths import PURITY_DATA, SEALING_DATA
+from engines.purity.selective_recovery import RECOVERY_MODES, COMPRESSION_MODES
 from model_registry import model_path, asset_dir, resolve_model
 from engines.purity.box_trigger import pixel_box, draw_hand_preview
 from shared.compat import bind_definition
 import math
+import copy
 import os
 import sys
 import time
@@ -688,8 +690,13 @@ class Worker(QtCore.QThread):
             if stone_model is not None:
                 self.rub_models.use_stone_model(stone_model, self.roi)
             directory = os.path.join(CAPTURE_DIR, 'sessions', time.strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:8])
+            monitor_models=copy.copy(self.rub_models)
+            # Keep this session's stone geometry owner while sharing the
+            # stateless mark runtime across camera reconnects.
+            monitor_models.mark_observation=self.rub_models.mark_observation
+            monitor_models.marks=self.rub_models.marks
             self.continuous_monitor = ContinuousMonitor(directory, self.continuous_snapshot,
-                self.rub_models, self.acid_models, self.continuous_event, rub_observer=self.recorded_rub_evidence)
+                monitor_models, self.acid_models, self.continuous_event, rub_observer=self.recorded_rub_evidence)
             self.continuous_monitor.multi_region_mode = getattr(self, 'multi_region_mode', 'Current Logic')
             self.continuous_monitor.set_experimental_configuration(self.experimental_configuration.manifest())
             grabber.on_frame = self.continuous_monitor.journal.offer
@@ -786,6 +793,9 @@ class Worker(QtCore.QThread):
                     mode = self.mode
                     self.last_processed_at = ts
                     initialization_key = (mode, tuple(tr.id for tr in self.tracks), bool(getattr(self.id_model, 'ready', False)))
+                monitor=self.continuous_monitor
+                if not skip and monitor is not None:
+                    monitor.note_live_detection(ts,self.gold_recovery_input)
                 self.publish_tracking_performance(ts)
                 if initialization_key != self.initialization_key:
                     self.initialization_key = initialization_key
@@ -811,7 +821,7 @@ class Worker(QtCore.QThread):
                     watcher.running = False
             # Native OpenCV/ORT/PyTorch work must end before Python/Qt tears
             # down their objects. The GUI keeps this Worker alive until done.
-            for watcher in (self.stone, grabber, self.id_training_thread):
+            for watcher in (self.stone, grabber):
                 if watcher is not None and watcher.is_alive():
                     watcher.join()
             if self.continuous_monitor is not None:
@@ -819,6 +829,8 @@ class Worker(QtCore.QThread):
             self.packet_capture_stopped.set()  # Camera/stone owners have joined; analysis can drain separately.
             if self.continuous_monitor is not None:
                 self.continuous_monitor.join()
+            if self.id_training_thread is not None and self.id_training_thread.is_alive():
+                self.id_training_thread.join()
             if not self.preserve_gold_model:
                 model.close()
 
@@ -827,8 +839,15 @@ class Worker(QtCore.QThread):
                                     _live_job='recovery')[0]
         if result.boxes is None:
             return None
-        if result.masks is not None:
-            ev = rubbing_evidence(result.masks.xy, result.boxes.conf.cpu().numpy(), frame.shape, stone)
+        polys = result.masks.xy if result.masks is not None else ()
+        return self.rub_evidence_from_observation(frame,stone,
+            (polys,result.boxes.conf.cpu().numpy(),result.boxes.xyxy.cpu().numpy()))
+
+    @staticmethod
+    def rub_evidence_from_observation(frame,stone,observation):
+        polys,confs,boxes = observation
+        if len(polys):
+            ev = rubbing_evidence(polys, confs, frame.shape, stone)
             if ev is not None:
                 ox,oy=ev['origin']
                 crop=frame[oy:oy+ev['mask'].shape[0],ox:ox+ev['mask'].shape[1]]
@@ -836,7 +855,7 @@ class Worker(QtCore.QThread):
                 if fraction is not None and fraction>=.35:
                     return dict(ev,kind='SEGMENTATION')
         # Boxes come from this same prediction, never a second model call.
-        for box in result.boxes.xyxy.cpu().numpy():
+        for box in boxes:
             x1,y1,x2,y2=map(int,box)
             ix1,iy1=max(x1,stone[0]),max(y1,stone[1])
             ix2,iy2=min(x2,stone[2]),min(y2,stone[3])
@@ -975,6 +994,10 @@ class Worker(QtCore.QThread):
                 if tr is not None:
                     tr.continuous_token = payload['token']
                     tr.acid_result = dict(prediction=None, rubbing_status='Recording', record_path='')
+                    tr.pickup_fallback_img = payload.get('pickup_photo')
+                    tr.rub_fallback_img = None
+                    tr.new_rub_img = None
+                    tr.rub_img = None
             elif kind == 'identity_confirmed':
                 token = payload['token']
                 if (token != self.continuous_cycle_id or tr is None
@@ -993,10 +1016,14 @@ class Worker(QtCore.QThread):
                                          recording_assignment='CONFIRMED', recording_candidate_id=None)
                     if getattr(previous, 'provisional_rub_img', None) is not None:
                         tr.rub_img = previous.provisional_rub_img
+                    tr.pickup_fallback_img = getattr(previous,'pickup_fallback_img',None)
+                    tr.rub_fallback_img = getattr(previous,'rub_fallback_img',None)
                     if getattr(previous, 'provisional_acid_crop', None) is not None:
                         tr.acid_crop = previous.provisional_acid_crop
                     previous.provisional_recording = None
                     previous.provisional_rub_img = previous.provisional_acid_crop = None
+                    if previous is not tr:
+                        previous.pickup_fallback_img = previous.rub_fallback_img = previous.new_rub_img = None
                 if getattr(self, 'continuous_stage', None):
                     self.continuous_stage.update(jewel_id=tr.id, recording_assignment='CONFIRMED',
                                                  recording_candidate_id=None)
@@ -1025,6 +1052,13 @@ class Worker(QtCore.QThread):
                     tr.rub_img=payload['photo']
                     tr.rub_contact_img=payload['photo']
                     tr.rub_contact_timestamp=payload['timestamp']
+            elif kind == 'rub_photo':
+                if payload['token'] != self.continuous_cycle_id:
+                    return
+                if tr is not None:
+                    tr.rub_fallback_img = payload['photo']
+                    if tr.acid_result is not None:
+                        tr.acid_result['rub_photo_source'] = payload.get('source')
             elif kind in ('mask', 'target'):
                 if payload['token'] != self.continuous_cycle_id:
                     return
@@ -1043,6 +1077,7 @@ class Worker(QtCore.QThread):
                 self.continuous_mask = None
                 if tr is not None:
                     tr.acid_roi_mask = tr.acid_roi_stone = None
+                    tr.new_rub_img = None
                 self.continuous_target_uncertain = True
             elif kind in ('acid_detection', 'acid_area', 'mask_decision', 'baseline'):
                 if payload['token'] != self.continuous_cycle_id:
@@ -1075,10 +1110,15 @@ class Worker(QtCore.QThread):
                     tr.rubbed = record['rubbing_status'] in ('CONFIRMED_LIVE','RUBBING_RECOVERED_FROM_CLIP')
                     if record.get('mask_image'):
                         tr.new_rub_img = cv2.imread(record['mask_image'])
+                    else:
+                        tr.new_rub_img = None
                     if record.get('rub_image'):
                         tr.rub_img=cv2.imread(record['rub_image'])
                     if record.get('acid_image'):
                         tr.acid_crop = cv2.imread(record['acid_image'])
+                    tr.rub_fallback_img = cv2.imread(record['clear_stone_image']) if record.get('clear_stone_image') else None
+                    if getattr(tr,'pickup_fallback_img',None) is None and record.get('pickup_image'):
+                        tr.pickup_fallback_img=cv2.imread(record['pickup_image'])
                 self.event.emit(('J'+str(record['jewel_id']) if record['jewel_id'] is not None else 'Unassigned jewel')
                                 + ': '+material_result_text(record,prediction_text).replace('\n','; ')+'. Evidence saved to PDF.'
                                 + (' '+record['prediction']['invalid_reason'] if record.get('prediction') and record['prediction'].get('invalid_reason') else '')
@@ -1086,6 +1126,7 @@ class Worker(QtCore.QThread):
                                 + (' WARNING: new rubbing overlaps previous acid.' if record.get('rub_previous_acid_overlap', 0) > 0 else '')
                                 + (' WARNING: jewel association is unverified after another jewel was handled.' if record.get('acid_jewel_association') == 'UNVERIFIED_MULTIPLE_JEWELS' else ''), 'info')
             self._update_provisional_recording(kind, payload)
+            self._update_unassigned_recording(kind, payload)
             payload['completed'] = [tr.id for tr in self.tracks if tr.done]
             if kind not in ('target', 'phase', 'acid_detection', 'acid_area', 'reference', 'contact'):
                 self.emit_jewel_table()
@@ -1108,6 +1149,9 @@ class Worker(QtCore.QThread):
                 recording_candidate_id=candidate, recording_assignment='PROVISIONAL',
                 prediction=None, rubbing_status='Recording', record_path='', recording_live=True)
             tr.provisional_rub_img = tr.provisional_acid_crop = None
+            tr.pickup_fallback_img = payload.get('pickup_photo')
+            tr.rub_fallback_img = None
+            tr.new_rub_img = None
         linked = getattr(tr, 'provisional_recording', None)
         if linked is None or linked.get('cycle_id') != token:
             return
@@ -1116,6 +1160,13 @@ class Worker(QtCore.QThread):
             linked['rubbing_status'] = 'CONFIRMED_LIVE' if payload.get('confirmed') else 'CONTACT_VISIBLE'
         elif kind == 'baseline':
             tr.provisional_acid_crop = payload['photo']
+        elif kind == 'rub_photo':
+            tr.rub_fallback_img = payload['photo']
+            linked['rub_photo_source'] = payload.get('source')
+        elif kind == 'mask':
+            tr.new_rub_img = payload['photo']
+        elif kind == 'clear_mask':
+            tr.new_rub_img = None
         elif kind == 'captured':
             linked['recording_live'] = False
         elif kind == 'result':
@@ -1124,6 +1175,44 @@ class Worker(QtCore.QThread):
                 tr.provisional_rub_img = cv2.imread(result['rub_image'])
             if result.get('acid_image'):
                 tr.provisional_acid_crop = cv2.imread(result['acid_image'])
+            tr.rub_fallback_img = cv2.imread(result['clear_stone_image']) if result.get('clear_stone_image') else None
+            if result.get('mask_image'):
+                tr.new_rub_img = cv2.imread(result['mask_image'])
+
+    def _update_unassigned_recording(self, kind, payload):
+        """Keep a grip photo visible even when there is no jewel track to own a row."""
+        if not hasattr(self,'unassigned_recordings'):
+            self.unassigned_recordings={}
+        result=payload.get('record')
+        token=result.get('cycle_id') if result is not None else payload.get('token')
+        if kind=='identity_confirmed':
+            row=self.unassigned_recordings.pop(token,None)
+            owner=next((tr for tr in self.tracks if tr.id==payload.get('jewel_id')),None)
+            if row is not None and owner is not None:
+                owner.pickup_fallback_img=row['thumb']
+                if owner.acid_result is None:
+                    owner.acid_result=dict(row['record'],jewel_id=owner.id,recording_assignment='CONFIRMED')
+                if row['record'].get('rub_photo_source')=='VERIFIED_MASK':owner.new_rub_img=row['rub']
+                else:owner.rub_fallback_img=row['rub']
+            return
+        if kind=='begin' and payload.get('recording_assignment')=='UNASSIGNED':
+            self.unassigned_recordings[token]=dict(record=dict(jewel_id=None,cycle_id=token,
+                revision=self.flow_revision,recording_assignment='UNASSIGNED',rubbing_status='Recording'),
+                thumb=payload.get('pickup_photo'),rub=None,acid=None,pending=True)
+        row=self.unassigned_recordings.get(token)
+        if row is None:return
+        if kind in ('rub_photo','mask'):
+            row['rub']=payload['photo']
+            row['record']['rub_photo_source']=payload.get('source') if kind=='rub_photo' else 'VERIFIED_MASK'
+        elif kind=='clear_mask':
+            row['rub']=None
+            row['record']['rub_photo_source']=None
+        elif kind=='captured':row['pending']=False
+        elif kind=='result':
+            row['record']=dict(result);row['pending']=False
+            path=result.get('mask_image') or result.get('clear_stone_image') or result.get('rub_image')
+            row['rub']=cv2.imread(path) if path else None
+            if result.get('acid_image'):row['acid']=cv2.imread(result['acid_image'])
 
     def detect(self, model, frame, roi, imgsz=None, captured_at=None):
         """One unmodified full-frame prediction; ROI filtering happens afterward.
@@ -1151,12 +1240,16 @@ class Worker(QtCore.QThread):
             self.tracking_strategy.profile.latency('gold',time.perf_counter()-started)
         kept, rejected = [], []
         self.gold_observation = ([], np.empty(0))
+        self.gold_recovery_input = ((),np.empty(0),np.empty((0,4)))
         if r.boxes is None or len(r.boxes) == 0:
             return kept, rejected
         confs = r.boxes.conf.cpu().numpy()
         polys = r.masks.xy if r.masks is not None else [None] * len(confs)
         self.gold_observation = (polys, confs)
-        for b, cf, poly in zip(r.boxes.xyxy.cpu().numpy(), confs, polys):
+        boxes=r.boxes.xyxy.cpu().numpy()
+        self.gold_recovery_input = (tuple(poly for poly in polys if poly is not None) if r.masks is not None else (),
+                                    confs,boxes)
+        for b, cf, poly in zip(boxes, confs, polys):
             x1, y1, x2, y2 = np.clip(b, (0, 0, 0, 0), (w, h, w, h)).astype(int)
             if x2 <= x1 or y2 <= y1:
                 continue
@@ -1373,12 +1466,30 @@ class Worker(QtCore.QThread):
         rows=[]
         for tr in sorted(self.tracks, key=lambda x: x.id):
             provisional = getattr(tr, 'provisional_recording', None) if tr.acid_result is None else None
+            valid=lambda image: image is not None and image.size>0
+            thumb=getattr(tr,'thumb',None)
+            thumb_source='JEWEL_CROP' if valid(thumb) else 'GRIP_TRIGGER_FALLBACK'
+            if not valid(thumb):thumb=getattr(tr,'pickup_fallback_img',None)
+            rub=getattr(tr,'new_rub_img',None)
+            rub_source='VERIFIED_MASK'
+            if not valid(rub):
+                rub=getattr(tr,'rub_fallback_img',None)
+                rub_source='CLEAR_STONE_FALLBACK'
+            if not valid(rub):
+                rub=getattr(tr,'provisional_rub_img' if provisional else 'rub_img',None)
+                rub_source='CONTACT_PHOTO'
+            record=provisional if provisional else tr.acid_result
+            if record is not None:
+                record=dict(record,jewel_photo_source=thumb_source,rub_photo_source=rub_source)
             if provisional:
-                rows.append((tr.id,getattr(tr,'thumb',None),False,getattr(tr,'provisional_rub_img',None),
-                    False,False,provisional,provisional.get('recording_live',False),getattr(tr,'provisional_acid_crop',None)))
+                rows.append((tr.id,thumb,False,rub,
+                    False,False,record,provisional.get('recording_live',False),getattr(tr,'provisional_acid_crop',None)))
             else:
-                rows.append((tr.id,getattr(tr,'thumb',None),tr.rubbed,getattr(tr,'rub_img',None),
-                    tr.acid_done,tr.done,tr.acid_result,tr.id in (self.acid_pending_id,self.continuous_pending_id),getattr(tr,'acid_crop',None)))
+                rows.append((tr.id,thumb,tr.rubbed,rub,
+                    tr.acid_done,tr.done,record,tr.id in (self.acid_pending_id,self.continuous_pending_id),getattr(tr,'acid_crop',None)))
+        for row in getattr(self,'unassigned_recordings',{}).values():
+            if row['record'].get('revision')!=self.flow_revision:continue
+            rows.append((None,row['thumb'],False,row['rub'],False,False,row['record'],row['pending'],row['acid']))
         self.jewel_table.emit(rows)
 
     def persistent_jewels(self):
@@ -2313,6 +2424,7 @@ class MainWindow(QtWidgets.QWidget):
         super().__init__()
         self.setWindowTitle("Jewel Guard")
         self.worker = None
+        self.retiring_workers = []
         self.disconnect_timer=QtCore.QTimer(self)
         self.disconnect_timer.setInterval(100)
         self.disconnect_timer.timeout.connect(self.finish_disconnect)
@@ -2407,6 +2519,10 @@ class MainWindow(QtWidgets.QWidget):
         self.tracking_optimization_mode.currentTextChanged.connect(self.select_tracking_optimization)
         self.performance_profiling = QtWidgets.QCheckBox('Enable Performance Profiling')
         self.performance_profiling.toggled.connect(self.select_performance_profiling)
+        self.recovery_mode = QtWidgets.QComboBox()
+        self.recovery_mode.addItems(RECOVERY_MODES)
+        self.compression_mode = QtWidgets.QComboBox()
+        self.compression_mode.addItems(COMPRESSION_MODES)
         self.tracking_performance = QtWidgets.QLabel('Performance profiling disabled')
         self.tracking_performance.setWordWrap(True)
         self.tracking_performance.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
@@ -2533,6 +2649,8 @@ class MainWindow(QtWidgets.QWidget):
         experimental_form.addRow('Multiple Acid Detection',self.multi_region_mode)
         experimental_form.addRow('Acid Reaction Classification',self.reaction_classification_mode)
         experimental_form.addRow(self.performance_profiling)
+        experimental_form.addRow('Recorded recovery',self.recovery_mode)
+        experimental_form.addRow('Video compression',self.compression_mode)
         experimental_form.addRow(self.btn_compare_tracking)
         experimental_form.addRow(self.tracking_performance)
         side.addWidget(self.experimental_features)
@@ -2949,7 +3067,7 @@ class MainWindow(QtWidgets.QWidget):
             '--session',source,'--output',str(output)])
         self.comparison_process.start()
         self.btn_conn.setEnabled(False)
-        for control in (self.tracking_optimization_mode,self.multi_region_mode,self.reaction_classification_mode,self.performance_profiling,self.btn_compare_tracking):control.setEnabled(False)
+        for control in (self.tracking_optimization_mode,self.multi_region_mode,self.reaction_classification_mode,self.performance_profiling,self.btn_compare_tracking,self.recovery_mode,self.compression_mode):control.setEnabled(False)
         self.tracking_performance.setText('Comparing recorded tracking modes sequentially; live acquisition is disabled until comparison finishes.')
 
     def tracking_comparison_finished(self, code, *_):
@@ -2959,7 +3077,7 @@ class MainWindow(QtWidgets.QWidget):
 
     def set_running(self, running):
         unlocked=not running and self.worker is None and self.comparison_process.state()==QtCore.QProcess.NotRunning
-        for control in (self.tracking_optimization_mode,self.multi_region_mode,self.reaction_classification_mode,self.performance_profiling,self.btn_compare_tracking):control.setEnabled(unlocked)
+        for control in (self.tracking_optimization_mode,self.multi_region_mode,self.reaction_classification_mode,self.performance_profiling,self.btn_compare_tracking,self.recovery_mode,self.compression_mode):control.setEnabled(unlocked)
         for w in (self.btn_roi, self.btn_stone, self.btn_test, self.btn_clear, self.btn_reset):
             w.setEnabled(running)
         for control in (self.pinch_distance, self.pinch_hand, self.box_gold_fallback, self.stone_grip_margin):
@@ -2989,7 +3107,8 @@ class MainWindow(QtWidgets.QWidget):
                              rub_models=self.rub_models, acid_models=self.acid_models)
         self.worker.set_recording_settings(self.recording_settings())
         self.worker.configure_experiments(ExperimentalConfiguration(self.tracking_optimization_mode.currentText(),
-            self.multi_region_mode.currentText(),self.performance_profiling.isChecked(),self.reaction_classification_mode.currentText()))
+            self.multi_region_mode.currentText(),self.performance_profiling.isChecked(),self.reaction_classification_mode.currentText(),
+            self.recovery_mode.currentText(),self.compression_mode.currentText()))
         self.reaction_result_history.clear()
         self.worker.workflow.connect(self.continuous_update)
         self.worker.jewel_list.connect(self.show_jewels)
@@ -3037,6 +3156,9 @@ class MainWindow(QtWidgets.QWidget):
                 title += f" ({payload['remaining']:.1f} s left)"
             self.phase_label.setText(prefix+'PROCESS: '+title)
             self.acid_instruction.setText(payload['message']+(' '+payload['residue_warning'] if payload.get('residue_warning') else ''))
+            if payload['phase']=='WAIT_FOR_BASELINE':
+                self.before_instruction.setText('Waiting for baseline')
+                self.before_preview.clear()
         elif kind == 'report':
             from html import escape
             url = QtCore.QUrl.fromLocalFile(payload['path']).toString()
@@ -3049,7 +3171,7 @@ class MainWindow(QtWidgets.QWidget):
                     'NO_PREVIOUS_ACID':'Clear stone check: no previous acid recorded.'}
             self.acid_instruction.setText(labels.get(payload['status'],payload['status']))
         elif kind == 'baseline':
-            self.before_instruction.setText('Post-rubbing comparison: VALIDATED — original reference retained' if payload.get('comparison_validated') else
+            self.before_instruction.setText('Baseline: validated' if payload.get('comparison_validated') else
                 'Reference: CAPTURED'+(' — PROVISIONAL; rubbing end unconfirmed' if payload.get('reference_provisional') else ' — jewellery departure observed'))
             self.before_preview.setPixmap(QtGui.QPixmap.fromImage(to_qimage(payload['photo'])).scaled(
                 360,140,QtCore.Qt.KeepAspectRatio,QtCore.Qt.SmoothTransformation))
@@ -3207,11 +3329,13 @@ class MainWindow(QtWidgets.QWidget):
                 acid_text = "DONE" if done else "INCOMPLETE" if record and record.get("close_reason") and not record.get("prediction") else "Saved" if acid else ("Recording" if pending else "Processing" if record else "")
             if record and record.get('acid_onset') is not None and not prediction:acid_text='DETECTED'
             rubbing_text = record.get('rubbing_status', '') if record else ("\u2714" if rubbed else "")
+            if record and record.get('rub_photo_source')=='CLEAR_STONE_FALLBACK':
+                rubbing_text='Rub mark\nnot confirmed'
             if provisional:
                 acid_text = 'Provisional\n'+('Recording' if pending else 'Detected' if record.get('acid_onset') is not None else 'Saved' if record.get('close_reason') else 'Processing')
                 if result_text:
                     result_text = 'Candidate recording\n'+result_text
-            for c, text in ((0, f"J{jid}"+('\nPROVISIONAL' if provisional else '')), (2, rubbing_text), (4, acid_text), (5, result_text)):
+            for c, text in ((0, ('Unassigned' if jid is None else f"J{jid}")+('\nPROVISIONAL' if provisional else '')), (2, rubbing_text), (4, acid_text), (5, result_text)):
                 item = QtWidgets.QTableWidgetItem(text)
                 item.setTextAlignment(QtCore.Qt.AlignCenter)
                 font = item.font()
@@ -3244,6 +3368,10 @@ class MainWindow(QtWidgets.QWidget):
                     pix = QtGui.QPixmap.fromImage(to_qimage(img))
                     lbl.setPixmap(pix.scaled(110, th, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
                     lbl.setToolTip(f"J{jid} " + ("as captured" if c == 1 else "pH paper / acid region" if c == 6 else "photo captured when rubbing was confirmed"))
+                    if c==1 and (jid is None or record and record.get('jewel_photo_source')=='GRIP_TRIGGER_FALLBACK'):
+                        lbl.setToolTip('Grip-trigger image; jewel segmentation unavailable. Identity is unchanged.')
+                    elif c==3 and record and record.get('rub_photo_source')=='CLEAR_STONE_FALLBACK':
+                        lbl.setToolTip('Stone photo after hand clearance. Rub mark not confirmed.')
                 else:
                     lbl.setText("" if c == 1 else "-")
                 self.table.setCellWidget(r, c, lbl)
@@ -3657,7 +3785,7 @@ class MainWindow(QtWidgets.QWidget):
                             self.btn_roi, self.btn_stone, self.btn_test,
                             self.btn_clear, self.btn_af):
                 control.setEnabled(False)
-            self.lbl_status.setText("Resetting: saving session evidence; please wait...")
+            self.lbl_status.setText("Resetting: releasing the camera...")
             return
         if not self.cancel_acid_test():
             return
@@ -3668,13 +3796,21 @@ class MainWindow(QtWidgets.QWidget):
 
     def finish_reset(self):
         worker = self.worker
-        if worker is not None and worker.isRunning():
-            self.lbl_status.setText("Resetting: saving session evidence; please wait...")
+        if worker is not None and worker.isRunning() and not worker.packet_capture_stopped.is_set():
+            self.lbl_status.setText("Resetting: releasing the camera...")
             return
         if self.acid_thread is not None and self.acid_thread.isRunning():
             return
         self.reset_timer.stop()
         self.cancel_acid_test()  # Any acid thread has already finished.
+        if worker is not None and worker.isRunning():
+            self.retiring_workers.append(worker)
+            for signal, target in ((worker.status,self.lbl_status.setText),
+                                   (worker.jewel_list,self.show_jewels),(worker.jewel_table,self.show_table)):
+                try:signal.disconnect(target)
+                except TypeError:pass
+            worker.finished.connect(self._reap_retiring_workers,QtCore.Qt.QueuedConnection)
+            self._reap_retiring_workers()
         self.worker = None
         self.set_running(False)
         self.cam_mode.setEnabled(True)
@@ -3682,6 +3818,11 @@ class MainWindow(QtWidgets.QWidget):
         self.btn_af.setEnabled(True)
         self.refresh_acid_controls()
         self.toggle_connect()
+
+    def _reap_retiring_workers(self):
+        self.retiring_workers=[worker for worker in self.retiring_workers if worker.isRunning()]
+        if self.close_after_disconnect and self.worker is None and not self.retiring_workers:
+            QtCore.QTimer.singleShot(0,self.close)
 
     # ---- events / alarm ----
     def add_log(self, msg, level):
@@ -3713,6 +3854,12 @@ class MainWindow(QtWidgets.QWidget):
             e.ignore()
             return
         if self.stop_worker():
+            self._reap_retiring_workers()
+            if self.retiring_workers:
+                self.close_after_disconnect=True
+                self.lbl_status.setText('Finishing previous session evidence...')
+                e.ignore()
+                return
             self.packet_stage.timer.stop()
             self.rub_timer.stop()
             self.rub_pool.shutdown(wait=True, cancel_futures=True)

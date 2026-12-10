@@ -37,11 +37,18 @@ from sop_evidence import contact_region, validate_mark, local_motion
 from engines.purity.box_trigger import BoxRecordingTrigger, StoneRecordingArea, HAND_CHECK_S, pixel_box
 from engines.purity.rub_completion import observe_departure, outside_stone
 from engines.purity.activity_observation import observe_activity, status_text
-from engines.purity.baseline_policy import timing_rejection, resolved_candidate_times
+from engines.purity.baseline_policy import timing_rejection, resolved_candidate_times, baseline_ready_at
+from engines.purity.baseline_capture import lock_baseline
+from engines.purity.image_fallbacks import capture_clear_stone
+from engines.purity.stone_clearance import comparison_obstruction
 from engines.purity.result_status import material_result_text
 from engines.purity.acid_visual_evidence import retain_candidate, save_visual_evidence
 from shared.inference.model_registry import model_path
 from engines.purity.multi_region import MultiRegionSession, MODES
+from engines.purity.selective_recovery import (
+    ACID_PRIORITY, RECOVERY_SLOT, COMPRESSION_MODES, RECOVERY_MODES,
+    ObservationCache, RecoveryBudget, sample_indices,
+)
 
 
 def _recording_hands():
@@ -66,6 +73,7 @@ from engines.purity.pickup_trigger import HAND, PICKUP_STATES, visibility, choos
 
 PHASE_TITLES = {
     'WAIT_FOR_JEWEL_DEPARTURE': 'RUBBING END UNCONFIRMED — RECORDING CONTINUES',
+    'WAIT_FOR_BASELINE': 'WAITING FOR BASELINE',
     'WAIT_FOR_CONTACT': 'WAITING FOR JEWEL / STONE OVERLAP',
     'WAIT_FOR_BOX': 'WAITING FOR GRIP NEAR STONE',
     'STONE_LOCALIZATION_PENDING': 'STONE LOCALIZATION PENDING — RECORDING BUFFER ACTIVE',
@@ -354,14 +362,16 @@ class RubReference:
         self.frame = frame
         self.revision = revision
 
-    def after(self, models, frame, timestamp, tracked_quad):
+    def after(self, models, frame, timestamp, tracked_quad, observe_marks=None):
         if timestamp <= self.timestamp:
             return dict(status='UNCONFIRMED', message='No pre-rubbing reference precedes this frame.')
         if tracked_quad is None:
             return dict(status='UNCONFIRMED', message='Stone corner position was uncertain in this frame.')
         quad = np.asarray(tracked_quad, np.float32).copy()
         stone = cv2.fillConvexPoly(np.zeros(frame.shape[:2], np.uint8), quad.astype(np.int32), 255)
-        if callable(getattr(type(models),'mark_observation',None)):
+        if observe_marks is not None:
+            marks,boxes=observe_marks()
+        elif callable(getattr(type(models),'mark_observation',None)):
             marks,boxes = models.mark_observation(frame)
         else:
             marks=models.marks(frame)
@@ -435,9 +445,16 @@ class ContinuousMonitor(threading.Thread):
         self.reaction_tails={}
         if self.multi_region_mode not in MODES:
             self.multi_region_mode = 'Current Logic'
-        from backup_recovery import configuration
-        self.backup_config=configuration(config.get('edgesam_backup'))
-        self.backup_worker=None
+        self.recovery_mode = RECOVERY_MODES[0]
+        self.compression_mode = COMPRESSION_MODES[0]
+        self.acid_observations = ObservationCache()
+        self.mark_observations = ObservationCache(32)
+        self.raw_mark_observations = ObservationCache(24)
+        self.gold_observations = ObservationCache(384)
+        self.performance_lock = threading.Lock()
+        self.live_samples = deque(maxlen=4096)
+        self.live_inference = deque(maxlen=4096)
+        self.live_health_clock = time.monotonic(),time.process_time()
         self.recovery_contact_frames=max(1,int(config['max_recovery_contact_frames']))
         self.next_pickup=None
         self.box_trigger = BoxRecordingTrigger(_recording_hands)
@@ -695,6 +712,24 @@ class ContinuousMonitor(threading.Thread):
         return lambda support, ts: self.baseline_hands.reason(
             a.get('baseline_hand_samples', {}).get(ts), support, wait=wait)
 
+    @staticmethod
+    def _comparison_support(a, bbox=None, quad=None):
+        if bbox is not None and quad is not None:
+            return acid_roi_support(footprint(bbox,quad))
+        mask = (a.get('mask') or {}).get('new_mask')
+        if mask is not None and np.any(mask):
+            return acid_roi_support(cv2.resize(mask.astype(np.uint8),(256,256),interpolation=cv2.INTER_NEAREST))
+        return np.ones((256,256),bool)
+
+    def _comparison_obstruction(self,a,image,support,ts,wait=False):
+        check = a.get('baseline_hand_samples',{}).get(ts)
+        if check is None or (not wait and not check.done()):
+            return 'BASELINE_HAND_LANDMARKS_UNAVAILABLE'
+        try:
+            return comparison_obstruction(image,check.result(timeout=5 if wait else 0),support)
+        except Exception:
+            return 'BASELINE_HAND_LANDMARKS_UNAVAILABLE'
+
     def _update_baseline_visibility(self, a):
         if self.baseline_hands is None or a.get('baseline_at') is None or a.get('acid_onset') is not None:
             return
@@ -710,7 +745,7 @@ class ContinuousMonitor(threading.Thread):
                     self._adopt_recovered_baseline(a, dict(recovered_baseline=item['image'], recovered_baseline_timestamp=item['timestamp']))
                     observation, clear = value, True
                     break
-        a['baseline_instruction'] = ('Post-rubbing comparison validated; original reference retained.' if a.get('validated_baseline') and not a.get('geometry_invalidated_at') else
+        a['baseline_instruction'] = ('Baseline ready. Keep the comparison area visible.' if a.get('validated_baseline') and not a.get('geometry_invalidated_at') else
             'Provisional reference saved; rubbing end unconfirmed. Acid monitoring continues.' if a.get('reference_provisional') else
             'Baseline comparison available — apply acid. Keep the stone visible.' if clear else
             'Baseline visibility pending or obstructed — keep the stone visible. Recording and acid monitoring continue.')
@@ -725,11 +760,12 @@ class ContinuousMonitor(threading.Thread):
         gate = a.get('fresh_gate')
         quad = a.get('acid_source_quad')
         if quad is None:quad = self._quad_at(a, a.get('acid_onset') or a.get('baseline_at') or a['started'])
-        support = (acid_roi_support(footprint(a['detector_bbox'], quad))
-                   if a.get('detector_bbox') is not None and quad is not None else np.ones((256,256), bool))
+        support = self._comparison_support(a,a.get('detector_bbox'),quad)
         reason = ('BASELINE_IMAGE_UNAVAILABLE' if gate is None or gate.baseline is None else
             timing_rejection(a,a.get('baseline_at',a['started']),self._first_acid_candidate(a)) or
-            baseline_roi_interference(gate.baseline, support,self._baseline_hand_check(a,wait),a.get('baseline_at')))
+            (self._comparison_obstruction(a,gate.baseline,support,a.get('baseline_at'),wait)
+             if a.get('nonblocking_reference') else
+             baseline_roi_interference(gate.baseline,support,self._baseline_hand_check(a,wait),a.get('baseline_at'))))
         return dict(mode='HAND_LANDMARKS', status='USABLE_COMPARISON' if reason is None else 'UNAVAILABLE_OR_OBSTRUCTED',
                     reason=reason, observation=info)
 
@@ -737,16 +773,18 @@ class ContinuousMonitor(threading.Thread):
         """Finalizer-only, bounded lookup of genuine recorded pre-candidate frames."""
         if self.baseline_hands is None:
             return
-        if a.get('departure_required') and a.get('post_rub_at') is None:return
+        if a.get('departure_required') and baseline_ready_at(a) is None:return
         cutoff = self._first_acid_candidate(a)
         if cutoff is None:
             return
-        start = max(a.get('last_rub', a['started']),a.get('post_rub_contact_at',a['started'])) + .3
-        if a.get('departure_required'):start=max(a['post_rub_at'],a.get('geometry_epoch_start',a['post_rub_at']))
+        start = max(a.get('last_rub') or a['started'],a.get('post_rub_contact_at') or a['started']) + .3
+        if a.get('departure_required'):start=max(baseline_ready_at(a),a.get('geometry_epoch_start') or baseline_ready_at(a))
         if not a.get('live_rub'):
             start = max(start, surface_ready_at(a) or start)
         entries = self.journal.between(start, cutoff-.25, fps=2)
-        indices = np.unique(np.linspace(0, len(entries)-1, min(12, len(entries)), dtype=int))
+        budget=a.get('_recovery_budget')
+        limit=12 if budget is None or self.recovery_mode==RECOVERY_MODES[1] else 4
+        indices=sample_indices(entries,limit,(cutoff-.25,start))
         candidates = {item['timestamp']: item for item in a.get('baseline_candidates', []) if item['timestamp'] < cutoff-.25}
         for index in indices:
             entry = entries[index]
@@ -757,6 +795,8 @@ class ContinuousMonitor(threading.Thread):
             frame = self.journal.read(entry)
             future = a.setdefault('baseline_hand_samples', {}).get(ts)
             if future is None:
+                if budget is not None and not budget.allow('baseline_hand'):
+                    continue
                 future = self.baseline_hands.request(frame, quad, ts)
                 a['baseline_hand_samples'][ts] = future
             if future is not None:
@@ -835,8 +875,8 @@ class ContinuousMonitor(threading.Thread):
         if gate is not None and gate.baseline is not None and self._baseline_quality(a,wait=True)['status']=='USABLE_COMPARISON':
             audit.update(status='EXISTING_VALIDATED_BASELINE_RETAINED',selected_timestamp=a['baseline_at'])
             return
-        lower=(a.get('post_rub_at') if a.get('departure_required') else
-               max(a['started'],a.get('post_rub_contact_at',a['started']))+.3)
+        lower=(baseline_ready_at(a) if a.get('departure_required') else
+               max(a['started'],a.get('post_rub_contact_at') or a['started'])+.3)
         if lower is None:
             audit['reason']='BASELINE_RUBBING_END_UNCONFIRMED';return
         end=min(cutoff if cutoff is not None else recovered['timestamp'],recovered['timestamp'])
@@ -861,7 +901,8 @@ class ContinuousMonitor(threading.Thread):
                 future=a.setdefault('baseline_hand_samples',{}).get(ts)
                 if future is None:
                     future=self.baseline_hands.request(frame,quad,ts);a['baseline_hand_samples'][ts]=future
-            reason=baseline_roi_interference(image,support,self._baseline_hand_check(a,wait=True),ts)
+            reason=(self._comparison_obstruction(a,image,support,ts,wait=True) if self.baseline_hands is not None else
+                    baseline_roi_interference(image,support))
             if reason:
                 rejected.append(dict(timestamp=ts,reason=reason));continue
             self._install_validated_comparison(a,frame,quad,ts,'VALIDATED_RECORDED_POST_RUB_FRAME')
@@ -878,7 +919,9 @@ class ContinuousMonitor(threading.Thread):
         history=old_gate.old_mask if old_gate is not None else self.acid_history.mask
         a['fresh_gate']=FreshAcidGate(history,frame,quad)
         a.update(baseline_at=ts,baseline_source=source,return_frame=frame,return_frame_timestamp=ts,
-                 surface_ready_at=ts,post_rub_baseline_locked=True)
+                 surface_ready_at=ts,post_rub_baseline_locked=True,
+                 recovery_cursor=ts,reference_provisional=False,
+                 acid_monitoring_started_at=a.get('acid_monitoring_started_at') or ts)
         image=self._picture(a['directory'],f'validated_comparison_{ts:.6f}',normalized(frame,quad))
         a['baseline_start_image']=image
         a.setdefault('baseline_history',[]).append(dict(timestamp=ts,source=source,image=image,previous_timestamp=previous))
@@ -890,15 +933,24 @@ class ContinuousMonitor(threading.Thread):
             self.emit('baseline',jewel_id=a['jewel_id'],token=a['id'],timestamp=ts,
                 photo=self._stone_picture(frame,quad),path=image,nonblocking_reference=True,
                 reference_provisional=False,comparison_validated=True)
-            self.emit('status',message='Post-rubbing comparison validated; original reference retained. Acid monitoring continues.')
+            self.emit('status',message='Baseline validated. Acid monitoring continues.')
 
     def _promote_live_comparison(self,a,bbox=None,source_quad=None):
         """Cheap checks of existing normalized frames/futures; never wait on inference."""
-        if (not a.get('nonblocking_reference') or a.get('post_rub_at') is None or
+        if (not a.get('nonblocking_reference') or baseline_ready_at(a) is None or
                 a.get('acid_onset') is not None or a.get('geometry_invalidated_at') or
-                a.get('validated_baseline') or self.baseline_hands is None):return
+                self.baseline_hands is None):return
         cutoff=self._first_acid_candidate(a)
-        if not timing_rejection(a,a.get('baseline_at'),cutoff):return
+        support=self._comparison_support(a,bbox,source_quad)
+        baseline_at=a.get('baseline_at')
+        gate=a.get('fresh_gate')
+        if not timing_rejection(a,baseline_at,cutoff) and gate is not None and gate.baseline is not None:
+            if self._comparison_obstruction(a,gate.baseline,support,baseline_at) is None:
+                if not a.get('validated_baseline'):
+                    quad=self._quad_at(a,baseline_at)
+                    if quad is not None and self._pose_known(a,baseline_at) and a.get('return_frame') is not None:
+                        self._install_validated_comparison(a,a['return_frame'],quad,baseline_at,'VALIDATED_LIVE_POST_RUB_FRAME')
+                return
         for item in a.get('baseline_candidates',()):
             ts=item['timestamp']
             if timing_rejection(a,ts,cutoff):continue
@@ -906,9 +958,7 @@ class ContinuousMonitor(threading.Thread):
             if future is None or not future.done():continue
             quad=self._quad_at(a,ts)
             if quad is None or not self._pose_known(a,ts):continue
-            support=(acid_roi_support(footprint(bbox,source_quad)) if bbox is not None and source_quad is not None
-                     else np.ones((256,256),bool))
-            if baseline_roi_interference(item['image'],support,self._baseline_hand_check(a),ts) is not None:continue
+            if self._comparison_obstruction(a,item['image'],support,ts) is not None:continue
             entries=self.journal.between(ts,ts)
             if not entries:continue
             try:frame=self.journal.read(entries[0])
@@ -918,7 +968,7 @@ class ContinuousMonitor(threading.Thread):
 
     def _repair_classification_baseline(self,a):
         """Finalizer-only regional recovery, including live-confirmed acid cases."""
-        if (not a.get('nonblocking_reference') or a.get('post_rub_at') is None or
+        if (not a.get('nonblocking_reference') or baseline_ready_at(a) is None or
                 a.get('acid_onset') is None or a.get('detector_bbox') is None or
                 self.baseline_hands is None or self._baseline_quality(a,wait=True)['status']=='USABLE_COMPARISON'):return
         quad=a.get('acid_source_quad')
@@ -946,7 +996,9 @@ class ContinuousMonitor(threading.Thread):
             if self.retention_policy.enabled and self.retention_policy.simple_output:
                 from live_retention import LiveRetention
                 self.storage_worker=LiveRetention(self.directory,self.retention_policy,self.journal,self.emit,
-                                                  defer_until_close=True)
+                                                  defer_until_close=self.compression_mode==COMPRESSION_MODES[2],
+                                                  encoder_mode=self.compression_mode)
+                self.journal.copy_jpeg_packets = self.compression_mode!=COMPRESSION_MODES[2]
                 self.storage_worker.start()
             # Recording is already running while models are prepared.
             self.emit('status', message='Preparing automatic test models; recording continues.')
@@ -978,7 +1030,6 @@ class ContinuousMonitor(threading.Thread):
             self.finish_pool.shutdown(wait=True)
             if self.reaction_jobs is not None:self.reaction_jobs.close()
             if self.baseline_hands is not None:self.baseline_hands.close()
-            if self.backup_worker is not None:self.backup_worker.close()
             self.report_pool.shutdown(wait=True)
             self._close_intervals(self.last_ts)
             if self.storage_worker is not None:
@@ -1020,14 +1071,18 @@ class ContinuousMonitor(threading.Thread):
         if self.is_alive():raise RuntimeError('Session configuration cannot change while recording')
         self.experimental_configuration=copy.deepcopy(configuration)
         self.classification_mode=configuration.get('classification_mode','Current Logic')
+        self.recovery_mode=configuration.get('recovery_mode',RECOVERY_MODES[0])
+        self.compression_mode=configuration.get('compression_mode',COMPRESSION_MODES[0])
         atomic_json(self.directory/'experimental_configuration.json',self.experimental_configuration)
 
     def report(self):
+        started=time.perf_counter()
         with self.report_lock:
             with self.journal.lock:
                 problems = copy.deepcopy(self.journal.problems)
             path = write_report(self.directory,[copy.deepcopy(j) for j in list(self.jewels.values())],copy.deepcopy(self.tests),problems)
         self.emit('report', path=path)
+        self._performance_log('report',dict(wall_seconds=time.perf_counter()-started,logged_at=time.time()))
 
     def _picture(self, directory, name, frame):
         if frame is None:
@@ -1045,6 +1100,8 @@ class ContinuousMonitor(threading.Thread):
             if jid not in self.jewels:
                 image = self._picture(self.directory, f'J{jid}', tr.get('thumb'))
                 self.jewels[jid] = dict(id=jid, image=image, visibility=[])
+            elif not self.jewels[jid].get('image') and tr.get('thumb') is not None and tr['thumb'].size:
+                self.jewels[jid]['image']=self._picture(self.directory,f'J{jid}',tr['thumb'])
             status = visibility(tr, ts, snap['bench_moving'])
             if status in PICKUP_STATES:
                 self.recent_hand[jid] = ts
@@ -1231,7 +1288,8 @@ class ContinuousMonitor(threading.Thread):
             self.active['issues'].append('Jewel identity was missed or multiple jewels were under hands; no identity was guessed.')
         if self.model_error:
             self.active['issues'].append('Model preparation: '+self.model_error)
-        self.emit('begin', jewel_id=jid, token=directory.name, timestamp=ts, acid_testing_mode=mode)
+        self.emit('begin', jewel_id=jid, token=directory.name, timestamp=ts, acid_testing_mode=mode,
+                  pickup_photo=snap['frame'].copy(), pickup_image=self.active['pickup_image'])
         self._publish_activity_status(self.active)
         self._phase('PICKUP', 'Following pickup; rubbing contact is not yet confirmed.', self.active)
 
@@ -1268,7 +1326,7 @@ class ContinuousMonitor(threading.Thread):
     def _baseline(self, a, frame, ts, quad=None, source='POST_RUB_COMPARISON', replace=False):
         if a.get('nonblocking_reference'):
             return self._capture_surveillance_reference(a,frame,ts,quad,source)
-        if a.get('departure_required') and (a.get('post_rub_at') is None or ts<a['post_rub_at']):
+        if a.get('departure_required') and (baseline_ready_at(a) is None or ts<baseline_ready_at(a)):
             return  # A detection gap, mark or visible hand is not rubbing completion.
         if a.get('acid_onset') is not None or (a.get('baseline_at') is not None and not replace):
             return
@@ -1330,11 +1388,17 @@ class ContinuousMonitor(threading.Thread):
     @staticmethod
     def _first_acid_candidate(a):
         stage=a.get('acid_monitoring_started_at')
-        if a.get('nonblocking_reference') and stage is None:return a.get('acid_onset')
+        ready=baseline_ready_at(a)
+        if a.get('nonblocking_reference') and stage is None and ready is None:return a.get('acid_onset')
         times=[e['candidate_at'] for e in a.get('acid_candidate_events',[]) if e.get('candidate_at') is not None]
         prebaseline = [e['timestamp'] for e in a.get('prebaseline_acid_checks',[])
                   if e.get('detections') and e['timestamp']>=a.get('last_rub',a['started'])]
         contact_end = a.get('post_rub_contact_at')
+        if contact_end is None and a.get('hand_clear_since') is not None:
+            times += [e['timestamp'] for e in a.get('possible_acid_events',())
+                      if e['timestamp'] >= a['hand_clear_since'] and e.get('baseline_cutoff_eligible',True)]
+            frozen=a.get('post_rub_acid_candidate_at')
+            if frozen is not None and frozen>=a['hand_clear_since']:times.append(frozen)
         if contact_end is not None:
             # Raw model hits during observed jewellery contact remain audit
             # observations, not verified application timestamps.
@@ -1353,8 +1417,8 @@ class ContinuousMonitor(threading.Thread):
         resolved=resolved_candidate_times(a)
         times=[ts for ts in times if ts not in resolved]
         if a.get('nonblocking_reference'):
-            departure=a.get('post_rub_at')
-            times=[ts for ts in times if ts>stage and (departure is None or ts>=departure)]
+            lower=a.get('hand_clear_since') or ready or stage
+            times=[ts for ts in times if ts>=lower]
         if a.get('acid_onset') is not None:times.append(a['acid_onset'])
         return min(times) if times else None
 
@@ -1363,10 +1427,14 @@ class ContinuousMonitor(threading.Thread):
         if a.get('baseline_at') is not None or a.get('acid_onset') is not None:return
         contact=a.get('post_rub_contact_at')
         provisional=source=='PROVISIONAL_TRACKING_UNCERTAINTY'
-        if contact is None or ts<=contact or (a.get('post_rub_at') is None and not provisional):return
+        sustained=source=='SUSTAINED_HAND_CLEARANCE' and a.get('hand_clear_at')==ts
+        if not sustained and (contact is None or ts<=contact or (baseline_ready_at(a) is None and not provisional)):return
+        if sustained and timing_rejection(a,ts,self._first_acid_candidate(a)):return
         a.update(baseline_at=ts,baseline_source=source,return_frame=frame,return_frame_timestamp=ts,
-            surface_ready_at=ts,acid_monitoring_started_at=ts,reference_provisional=provisional,
-            reference_status='PROVISIONAL_RUBBING_END_UNCONFIRMED' if provisional else 'OBSERVED_DEPARTURE_REFERENCE',
+            surface_ready_at=ts,acid_monitoring_started_at=a.get('hand_clear_since',ts) if sustained else ts,
+            recovery_cursor=ts,reference_provisional=provisional,
+            reference_status='SUSTAINED_HAND_CLEAR_REFERENCE' if sustained else
+                'PROVISIONAL_RUBBING_END_UNCONFIRMED' if provisional else 'OBSERVED_DEPARTURE_REFERENCE',
             reference_geometry_status='AVAILABLE' if quad is not None else 'UNAVAILABLE',
             post_rub_baseline_locked=True,application_verifier=None,acid_baseline_checked=False)
         history=dict(timestamp=ts,source=source,provisional=provisional)
@@ -1376,14 +1444,22 @@ class ContinuousMonitor(threading.Thread):
         a.setdefault('initial_reference',dict(history))
         a['fresh_gate']=FreshAcidGate(self.acid_history.mask,frame,quad)
         self._request_baseline_hands(a,frame,quad,ts)
+        if sustained:
+            a['validated_baseline']=dict(timestamp=ts,image=history['image'],source=source,
+                                         validation='SUSTAINED_HAND_CLEARANCE')
         if provisional:
             note='Reference captured while jewel tracking was uncertain; rubbing end and pre-acid validity remain unverified.'
             if note not in a['issues']:a['issues'].append(note)
         if a.get('finished') is not None:return
+        if self.baseline_hands is not None and not sustained:
+            self._phase('WAIT_FOR_BASELINE','Waiting for a clear comparison area. Recording and acid monitoring continue.',a)
+            return
         self.emit('baseline',jewel_id=a['jewel_id'],token=a['id'],timestamp=ts,
             photo=self._stone_picture(frame,quad) if quad is not None else frame,
-            path=a['baseline_start_image'],nonblocking_reference=True,reference_provisional=provisional)
+            path=a['baseline_start_image'],nonblocking_reference=True,reference_provisional=provisional,
+            comparison_validated=sustained)
         self._phase('BASELINE','Provisional reference captured — rubbing end unconfirmed; acid monitoring active.' if provisional else
+                    'Stone clearance confirmed; baseline captured and acid monitoring active.' if sustained else
                     'Post-rubbing reference captured; acid monitoring active.',a)
 
     @staticmethod
@@ -1395,7 +1471,7 @@ class ContinuousMonitor(threading.Thread):
         """
         if a.get('acid_onset') is not None:
             return
-        if a.get('departure_required') and a.get('post_rub_at') is None:
+        if a.get('departure_required') and baseline_ready_at(a) is None:
             if a.get('nonblocking_reference') and a.get('baseline_at') is not None and quad is not None:
                 proposals=a.setdefault('provisional_reference_frames',[])
                 cutoff=ContinuousMonitor._first_acid_candidate(a)
@@ -1405,8 +1481,8 @@ class ContinuousMonitor(threading.Thread):
                     if len(proposals)>12:proposals[:]=proposals[:4]+proposals[-8:]
             return
         candidates = a.setdefault('baseline_candidates', [])
-        last_rub = max(a.get('last_rub', a['started']),a.get('post_rub_contact_at',a['started']))
-        lower = a['post_rub_at'] if a.get('departure_required') else last_rub+.3
+        last_rub = max(a.get('last_rub') or a['started'],a.get('post_rub_contact_at') or a['started'])
+        lower = baseline_ready_at(a) if a.get('departure_required') else last_rub+.3
         # A further rubbing pass invalidates earlier post-rub comparisons.
         candidates[:] = [item for item in candidates if item['timestamp'] >= lower]
         cutoff = ContinuousMonitor._first_acid_candidate(a)
@@ -1457,7 +1533,9 @@ class ContinuousMonitor(threading.Thread):
         self._set_acid(a,observed,best,recovered)
 
     def _application_verifier(self, a):
-        if (a.get('nonblocking_reference') and a.get('post_rub_at') is not None
+        if a.get('nonblocking_reference') and self.baseline_hands is not None and not a.get('validated_baseline'):
+            return None
+        if (a.get('nonblocking_reference') and baseline_ready_at(a) is not None
                 and timing_rejection(a,a.get('baseline_at'),self._first_acid_candidate(a))):
             return None
         verifier = a.get('application_verifier')
@@ -1584,13 +1662,34 @@ class ContinuousMonitor(threading.Thread):
                     remaining=max(0., observed+5-self.last_ts))
 
     def _search_recording(self, a, start, end):
+        if start is None:
+            start=a.get('baseline_at')
+        if start is None or end<=start:
+            return None,None,start if start is not None else end,[]
+        if a.get('nonblocking_reference') and self.baseline_hands is not None and not a.get('validated_baseline'):
+            return None,None,start,[]
         a = dict(a, baseline_candidates=list(a.get('baseline_candidates', ())),
                  baseline_hand_samples=dict(a.get('baseline_hand_samples', {})))
         self._recover_baseline_frames(a)
         baseline_recovery_checked = self._first_acid_candidate(a) is not None
         checked = start
+        budget = a.get('_recovery_budget') or RecoveryBudget(self.recovery_mode)
         entries=self.journal.between(start,end,fps=5)
-        indices=np.unique(np.linspace(0,len(entries)-1,min(self.recovery_acid_frames,len(entries)),dtype=int))
+        if self.recovery_mode==RECOVERY_MODES[1]:
+            indices=sample_indices(entries,self.recovery_acid_frames)
+        else:
+            anchors=[self._first_acid_candidate(a),a.get('post_rub_at')]
+            cached_times={key[1] for key in a.get('_saved_acid_observations',{})}
+            cached_times.update(key[1] for key,_ in self.acid_observations.snapshot() if key[0]==a['id'])
+            eligible={e['timestamp']:e for e in entries}
+            eligible.update((e['timestamp'],e) for e in self.journal.between(start,end)
+                            if e['timestamp'] in cached_times)
+            entries=[eligible[t] for t in sorted(eligible)]
+            missing=[i for i,e in enumerate(entries) if e['timestamp'] not in cached_times]
+            chosen=sample_indices([entries[i] for i in missing],6,anchors)
+            # Observed frames feed the existing persistence checks at their own timestamps.
+            indices=sorted({i for i,e in enumerate(entries) if e['timestamp'] in cached_times}
+                           | {missing[i] for i in chosen})
         gate = a.get('fresh_gate')
         verifier = (AcidApplicationVerifier(gate.baseline, gate.old_mask,
                     baseline_alternatives=a.get('baseline_candidates',()),baseline_timestamp=a.get('baseline_at'),
@@ -1605,8 +1704,12 @@ class ContinuousMonitor(threading.Thread):
             if quad is None:
                 continue
             frame = self.journal.read(entry)
-            observed, _, found = self._detect(frame, entry['timestamp'], box_of(quad), a['id'])
+            observed = entry['timestamp']
+            found = self._replay_acid(a,frame,observed,box_of(quad),budget)
             checked = observed
+            if found is None:
+                found = []  # A frame can support pixel persistence without a detector observation.
+
             found=[d for d in found if cv2.pointPolygonTest(np.asarray(quad,np.float32),
                 ((d['bbox'][0]+d['bbox'][2])/2,(d['bbox'][1]+d['bbox'][3])/2),False)>=0]
             if gate is not None:
@@ -1643,6 +1746,7 @@ class ContinuousMonitor(threading.Thread):
         if context is None:
             return  # A detection without its own source geometry cannot arm capture.
         frame, quad, clear, geometry_known = context[:4]
+        baseline_sample = len(context)>4 and context[4]
         source_found=found
         if quad is not None:
             found=[d for d in found if cv2.pointPolygonTest(np.asarray(quad,np.float32),
@@ -1650,11 +1754,11 @@ class ContinuousMonitor(threading.Thread):
         if a is not None and a['id'] == cycle_id and a.get('multi_region') is not None:
             # One complete-stone inference feeds both implementations. Legacy
             # baseline replay frames are not new live observations.
-            if not (len(context)>4 and context[4]):
+            if not baseline_sample:
                 self._multi_observe(a, frame, quad, found, observed, geometry_known)
             if a['multi_region'].mode == 'Multi-Region Logic':
                 return
-        if a is not None and a['id']==cycle_id:
+        if a is not None and a['id']==cycle_id and not baseline_sample:
             anchor=retain_candidate(a,observed,found)
             if anchor is not None and a.get('directory') is not None:
                 occupied={c.get('source_slot') for c in a.get('acid_visual_candidates',()) if c is not anchor}
@@ -1662,7 +1766,7 @@ class ContinuousMonitor(threading.Thread):
                 anchor['source_slot']=slot
                 try:anchor['source_image']=self._picture(a['directory'],f'acid_detector_source_slot_{slot}',frame)
                 except OSError as exc:anchor['source_error']=str(exc)
-        if self.geometry_manager is not None and a is not None and a['id']==cycle_id and source_found:
+        if self.geometry_manager is not None and a is not None and a['id']==cycle_id and source_found and not baseline_sample:
             a.setdefault('possible_acid_first_at',observed)
             a.setdefault('possible_acid_events',[]).append(dict(timestamp=observed,
                 detections=copy.deepcopy(source_found),verification='POSSIBLE_ONLY',baseline_available=a.get('baseline_at') is not None,
@@ -1671,15 +1775,22 @@ class ContinuousMonitor(threading.Thread):
             a['possible_acid_events']=a['possible_acid_events'][-30:]
             contact_end=a.get('post_rub_contact_at')
             stage=a.get('acid_monitoring_started_at')
-            if (contact_end is not None and observed>contact_end and found and quad is not None
+            comparison_start=contact_end if contact_end is not None else a.get('hand_clear_since')
+            if (comparison_start is not None and observed>comparison_start and found and quad is not None
                     and (not a.get('nonblocking_reference') or stage is not None and observed>stage)):
-                boundary=max(contact_end,stage or contact_end) if a.get('nonblocking_reference') else contact_end
+                boundary=max(comparison_start,stage or comparison_start) if a.get('nonblocking_reference') else comparison_start
                 departure=a.get('post_rub_at') if a.get('nonblocking_reference') else None
                 old=a.get('post_rub_acid_candidate_at')
                 if observed>boundary and (departure is None or observed>=departure):
                     stale=old is None or old<=boundary or departure is not None and old<departure
                     a['post_rub_acid_candidate_at']=observed if stale else min(old,observed)
-        baseline_sample = len(context)>4 and context[4]
+        if (a is not None and a['id']==cycle_id and a.get('nonblocking_reference')
+                and not baseline_sample and found and quad is not None):
+            ready=baseline_ready_at(a)
+            if ready is not None and observed>=ready:
+                best=max(found,key=lambda item:item.get('confidence',0))
+                a['baseline_candidate_roi']=(observed,tuple(best['bbox']),quad.copy())
+                self._promote_live_comparison(a,best['bbox'],quad)
         if a is not None and a['id']==cycle_id and a.get('nonblocking_reference') and not baseline_sample and (
                 a.get('acid_monitoring_started_at') is None or observed<=a['acid_monitoring_started_at']):
             a.setdefault('prebaseline_acid_checks',[]).append(dict(timestamp=observed,
@@ -1732,7 +1843,7 @@ class ContinuousMonitor(threading.Thread):
             return
         if a['id'] != cycle_id or a.get('baseline_at') is None or a['acid_onset'] is not None:
             return
-        if found:
+        if found and not a.get('nonblocking_reference'):
             best=max(found,key=lambda d:d.get('confidence',0))
             self._promote_live_comparison(a,best['bbox'],quad)
         gate = a.get('fresh_gate')
@@ -1747,6 +1858,10 @@ class ContinuousMonitor(threading.Thread):
         a['fresh_acid_status'] = reason
         if best is not None:
             verifier = self._application_verifier(a)
+            if (verifier is not None and a.get('nonblocking_reference') and self.baseline_hands is not None
+                    and self._comparison_obstruction(a,gate.baseline,
+                        self._comparison_support(a,best['bbox'],quad),a['baseline_at']) is not None):
+                verifier=None
             if verifier is not None and verifier.offer(frame, quad, best, observed):
                 self.emit('acid_detection', jewel_id=a['jewel_id'], token=a['id'], detected=False,
                           provisional=True, acid_present=True, freshness='CANDIDATE_RECORDING_UNVERIFIED',
@@ -1803,6 +1918,10 @@ class ContinuousMonitor(threading.Thread):
             if a is not None and a['id'] == cycle_id:
                 try:
                     result = future.result()
+                    if result.get('observed_mark_mask') is not None and a.get('reference') is not None:
+                        self.mark_observations.put((cycle_id,result['timestamp'],a['reference'].timestamp,
+                                                    np.asarray(result['quad'],np.float32).tobytes()),
+                            {key:value for key,value in result.items() if key not in ('frame','photo','preview','display_roi_mask','roi_mask')})
                     if a.get('multi_region') is not None and result.get('observed_mark_mask') is not None:
                         a['multi_region'].observe_marks(result['observed_mark_mask'], result['timestamp'])
                         self._retain_multi_rub(a,result,result['observed_mark_mask'],'MODEL_OBSERVED')
@@ -1926,6 +2045,11 @@ class ContinuousMonitor(threading.Thread):
         if a.get('last_contact_ts',-1)>=contact['timestamp']:
             return
         a['last_contact_ts']=contact['timestamp']
+        if a.get('clear_stone_timestamp') is not None and contact['timestamp']>=a['clear_stone_timestamp']:
+            a.pop('clear_stone_image',None)
+            a.pop('clear_stone_timestamp',None)
+            self.emit('rub_photo',jewel_id=a['jewel_id'],token=a['id'],photo=None,path=None,
+                      timestamp=contact['timestamp'],confirmed=False,source=None,label='Rub mark not confirmed')
         if a.get('departure_required'):
             a.pop('departure_probe',None)
             frozen_candidate=self._first_acid_candidate(a) if a.get('nonblocking_reference') and a.get('baseline_at') is not None else None
@@ -1933,12 +2057,17 @@ class ContinuousMonitor(threading.Thread):
                 a['reference_status']='FROZEN_AFTER_CANDIDATE_CONTACT_RESUMED'
                 note='Contact observed after an acid candidate; original reference retained, rubbing/acid alignment requires review.'
                 if note not in a['issues']:a['issues'].append(note)
-            if (a.get('post_rub_at') is not None and contact['timestamp']>=a['post_rub_at']
+            ready_at=baseline_ready_at(a)
+            if (ready_at is not None and contact['timestamp']>=ready_at
                     and frozen_candidate is None):
                 a.setdefault('baseline_invalidations',[]).append(dict(timestamp=contact['timestamp'],
                     reason='JEWEL_CONTACT_RESUMED',baseline_at=a.get('baseline_at'),image=a.get('baseline_start_image'),
                     departure=a.get('rub_departure')))
                 a['post_rub_at']=None;a['rub_departure']=None
+                for key in ('hand_clear_at','hand_clear_since','hand_clear_evidence','_stone_clear_probe'):
+                    a.pop(key,None)
+                a.pop('baseline_candidate_roi',None)
+                a['recovery_cursor']=None
                 a['baseline_at']=a['surface_ready_at']=a['returned']=None
                 a['baseline_start_image']=a['baseline_source']=None
                 a['return_frame']=a['return_frame_timestamp']=None
@@ -1998,7 +2127,7 @@ class ContinuousMonitor(threading.Thread):
                 a['last_activity']=ts
         return ts-a['last_activity']>=self.inactivity_seconds
 
-    def _detect(self, frame, ts, stone, cycle_id):
+    def _detect(self, frame, ts, stone, cycle_id, background=False):
         cancelled=getattr(self,'acid_cancellations',{}).get(cycle_id)
         if cancelled is not None and cancelled.is_set():return ts,cycle_id,[]
         h, w = frame.shape[:2]
@@ -2008,10 +2137,14 @@ class ContinuousMonitor(threading.Thread):
         x2, y2 = min(w, int(x2+pad)), min(h, int(y2+pad))
         if x2 <= x1 or y2 <= y1:
             return ts, cycle_id, []
-        with self.detector_lock:
+        started = time.perf_counter()
+        with ACID_PRIORITY.slot(live=not background), self.detector_lock:
             if cancelled is not None and cancelled.is_set():return ts,cycle_id,[]
             # Enlarge the stone for the detector, then restore camera coordinates.
             dets, _ = self.detector.predict(frame[y1:y2, x1:x2], ACID_DETECTION_CONFIDENCE)
+        if not background and hasattr(self,'live_inference'):
+            with self.performance_lock:
+                self.live_inference.append((ts,time.perf_counter()-started))
         if cancelled is not None and cancelled.is_set():return ts,cycle_id,[]
         found = []
         for det in dets:
@@ -2019,11 +2152,74 @@ class ContinuousMonitor(threading.Thread):
             cx, cy = (box[0]+box[2])/2, (box[1]+box[3])/2
             if stone[0] <= cx <= stone[2] and stone[1] <= cy <= stone[3]:
                 found.append(dict(bbox=box, confidence=det.confidence))
+        cache = getattr(self,'acid_observations',None)
+        if cache is not None and cycle_id is not None:
+            cache.put((cycle_id,ts,tuple(stone)), (found, 'recorded' if background else 'live'))
         return ts, cycle_id, found
+
+    def _replay_acid(self, a, frame, ts, stone, budget):
+        cache = self.acid_observations
+        key = (a['id'],ts,tuple(stone))
+        observed = (a.get('_saved_acid_observations',{}).get(key) or cache.get(key)
+                    if self.recovery_mode!=RECOVERY_MODES[1] else None)
+        if observed is not None:
+            budget.reuse('acid')
+            return observed[0]
+        if not budget.allow('acid'):
+            return None
+        found=self._detect(frame,ts,stone,a['id'],background=True)[2]
+        if not self._acid_cancelled(a['id']):
+            a.setdefault('_saved_acid_observations',{})[key]=(found,'recorded')
+        return found
 
     def _acid_cancelled(self, cycle_id):
         event=self.acid_cancellations.get(cycle_id)
         return event is not None and event.is_set()
+
+    def note_live_detection(self, timestamp, observation):
+        now=time.monotonic()
+        with self.performance_lock:
+            self.live_samples.append((timestamp,now))
+            previous,cpu=self.live_health_clock
+            if now-previous<5.:
+                health=None
+            else:
+                cpu_now=time.process_time()
+                recent=[sample for _,sample in self.live_samples if sample>=previous]
+                health=dict(logged_at=time.time(),sampling_seconds=now-previous,
+                    gold_inference_fps=len(recent)/(now-previous),
+                    application_cpu_percent_one_core=100*(cpu_now-cpu)/(now-previous),
+                    recorder_pending_frames=self.journal.queue.qsize(),finalization_pending=self.final_pending,
+                    finalization_spooled=sum(1 for _ in self.deferred_dir.glob('*.pkl')))
+                self.live_health_clock=(now,cpu_now)
+        if self.active is not None:
+            self.gold_observations.put(timestamp,observation)
+        if health is not None:
+            self._performance_log('live_sample',health)
+
+    def _gold_contact_from_live(self,a,ts,frame,stone):
+        observed=a.get('_saved_gold_observations',{}).get(ts) or self.gold_observations.get(ts)
+        owner=getattr(self.rub_observer,'__self__',None)
+        interpret=getattr(owner,'rub_evidence_from_observation',None)
+        if observed is not None and interpret is not None:
+            return (interpret(frame,stone,observed),)
+        return None
+
+    def _observe_raw_marks(self,frame,ts,cycle_id):
+        if callable(getattr(type(self.models),'mark_observation',None)):
+            marks,boxes=self.models.mark_observation(frame)
+        else:
+            marks=self.models.marks(frame)
+            contours,_=cv2.findContours(marks,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+            boxes=[(x,y,x+w,y+h) for x,y,w,h in map(cv2.boundingRect,contours)]
+        self.raw_mark_observations.put((cycle_id,ts),(marks.shape,np.packbits(marks>0),boxes))
+        return marks,boxes
+
+    def _live_mark_comparison(self,reference,frame,ts,quad,cycle_id):
+        if not isinstance(reference,RubReference):
+            return reference.after(self.models,frame,ts,quad)
+        return reference.after(self.models,frame,ts,quad,
+                               observe_marks=lambda:self._observe_raw_marks(frame,ts,cycle_id))
 
     def _measure_area_job(self, frame, ts, quad, cycle_id, area, crop_verifier=None, compare=False):
         _, _, found = self._detect(frame, ts, box_of(quad), cycle_id)
@@ -2215,10 +2411,11 @@ class ContinuousMonitor(threading.Thread):
         if self.active is not None and self.active.get('multi_region') is not None:
             self._multi_drain(self.active)
         if self.recovery_job and self.recovery_job[0].done():
-            future, cycle_id = self.recovery_job
+            future, cycle_id, baseline_at = self.recovery_job
             self.recovery_job = None
             a = self.active
-            if a is not None and a['id'] == cycle_id and a['acid_onset'] is None:
+            if (a is not None and a['id'] == cycle_id and a['acid_onset'] is None
+                    and a.get('baseline_at') == baseline_at):
                 try:
                     observed, best, checked, rejected = future.result()
                     if a.get('fresh_gate') is not None:
@@ -2478,12 +2675,13 @@ class ContinuousMonitor(threading.Thread):
                     and 0<=ts-associated['det_seen']<=self.geometry_manager.config['max_source_age_seconds']
                     and (contact is None or associated['det_seen']>=contact['timestamp']))
             self._contact(a,contact,owner_on_bed=owner_on_bed)
+            capture_clear_stone(self,a,frame,local_quad,ts,snap['tracks'])
             if a.get('departure_required'):
                 event=observe_departure(a,snap,stone,recording_assignment(a).get('recording_candidate_id'),
                     max_source_age=self.geometry_manager.config['max_source_age_seconds'],
                     observation_window=self.geometry_manager.config['window_seconds'],activity_object=local_object)
                 if event is not None:
-                    if a.get('post_rub_at') is None and a.get('nonblocking_reference') and a['acid_onset'] is None:
+                    if baseline_ready_at(a) is None and a.get('nonblocking_reference') and a['acid_onset'] is None:
                         prior=a.get('application_verifier')
                         if prior is not None:
                             a.setdefault('pre_departure_acid_events',[]).extend(copy.deepcopy(prior.events))
@@ -2499,10 +2697,10 @@ class ContinuousMonitor(threading.Thread):
                 if a.get('post_rub_at') is not None and associated is not None and outside_stone(associated.get('box'),stone):
                     self.release_evidence=dict(pickup_id=self._recording_pickup_id(a),
                         activity_id=a['id'],box=list(associated['box']),source_timestamp=associated['det_seen'])
-                if a.get('post_rub_at') is None and a['acid_onset'] is None and a.get('baseline_at') is None:
+                if baseline_ready_at(a) is None and a['acid_onset'] is None and a.get('baseline_at') is None:
                     self._phase('WAIT_FOR_JEWEL_DEPARTURE',
                         'Recording jewellery contact; rubbing end is unconfirmed. Waiting for fresh jewel observations outside the stone.',a)
-                if a.get('post_rub_at') is not None and (geometry_known or a.get('nonblocking_reference')) and a.get('baseline_at') is None and a['acid_onset'] is None:
+                if baseline_ready_at(a) is not None and (geometry_known or a.get('nonblocking_reference')) and a.get('baseline_at') is None and a['acid_onset'] is None:
                     self._baseline(a,frame,ts,local_quad,source='POST_RUB_JEWEL_DEPARTURE')
                 elif a.get('nonblocking_reference') and a.get('baseline_at') is None and a.get('post_rub_contact_at') is not None:
                     state=visibility(own,ts,snap['bench_moving']) if own is not None else 'MISSED'
@@ -2514,7 +2712,13 @@ class ContinuousMonitor(threading.Thread):
                 self._buffer_baseline(a, frame, local_quad, ts)
                 if any(item['timestamp'] == ts for item in a.get('baseline_candidates', [])):
                     self._request_baseline_hands(a, frame, local_quad, ts)
-            self._promote_live_comparison(a)
+            if not a.get('validated_baseline'):
+                candidate_roi=a.get('baseline_candidate_roi')
+                ready=baseline_ready_at(a)
+                if candidate_roi is not None and ready is not None and candidate_roi[0]>=ready:
+                    self._promote_live_comparison(a,candidate_roi[1],candidate_roi[2])
+                else:
+                    self._promote_live_comparison(a)
             self._update_baseline_visibility(a)
             multi_active = a.get('multi_region') is not None and a['multi_region'].mode == 'Multi-Region Logic'
             if not multi_active and a.get('baseline_at') is not None and a['acid_onset'] is None:
@@ -2584,8 +2788,8 @@ class ContinuousMonitor(threading.Thread):
                     and self.mask_job is None and geometry_known
                     and ts-self.last_photo >= .5 and a['reference'] is not None):
                 self.last_photo = ts
-                self.mask_job = (self.pool.submit(a['reference'].after, self.models, frame, ts,
-                                                local_quad), a['id'])
+                self.mask_job = (self.pool.submit(self._live_mark_comparison,a['reference'],frame,ts,
+                                                 local_quad,a['id']), a['id'])
             if geometry_known and not application_pending:
                 self._confirm_candidate(a,frame,ts,local_quad)
                 candidate = a.get('multi_mark_candidate')
@@ -2697,6 +2901,8 @@ class ContinuousMonitor(threading.Thread):
                             a['issues'].append('Acid ROI interference observed; five-second recording continued and obstructed frames are recorded separately.')
                     if ts >= a['acid_onset']+5:
                         self._finish(ts)
+                elif a.get('nonblocking_reference') and self.baseline_hands is not None and not a.get('validated_baseline'):
+                    self._phase('WAIT_FOR_BASELINE','Waiting for a clear comparison area. Recording and acid monitoring continue.',a)
                 elif a.get('baseline_at') is not None:
                     provisional = a.get('application_verifier') is not None and bool(a['application_verifier'].pending)
                     if not provisional and ts-a['baseline_at']<2:
@@ -2706,13 +2912,21 @@ class ContinuousMonitor(threading.Thread):
                         self._phase('ACID_CANDIDATE' if provisional else 'WAIT_FOR_ACID',
                             'Recording possible application; checking stone-relative movement and a persistent clear patch.' if provisional else
                             a.get('baseline_instruction','Waiting for acid detection and a clear persistent patch; freshness is recorded in the PDF.'), a)
-                    if (not multi_active and not provisional and a.get('acid_baseline_checked') and ts-a['baseline_at'] >= 2 and self.recovery_job is None and self.detector is not None
-                            and ts-a['last_recovery'] >= 2):
+                    can_retry=(self.recovery_mode==RECOVERY_MODES[1] or
+                               self.recovery_mode==RECOVERY_MODES[0] and not a.get('selective_live_retry'))
+                    if (can_retry and not multi_active and not provisional and a.get('acid_baseline_checked')
+                            and ts-a['baseline_at']>=2 and self.recovery_job is None and self.detector is not None
+                            and ts-a['last_recovery']>=2):
                         a['last_recovery'] = ts
+                        replay=dict(a,poses=list(a['poses']),fresh_gate=a['fresh_gate'].fork())
+                        if self.recovery_mode==RECOVERY_MODES[0]:
+                            a['selective_live_retry']=True
+                            replay['_recovery_budget']=RecoveryBudget(self.recovery_mode,max_calls=4,seconds=3.)
                         self.recovery_job = (self.finish_pool.submit(self._search_recording,
-                            dict(a, poses=list(a['poses']), fresh_gate=a['fresh_gate'].fork()), a['recovery_cursor'], ts-.2), a['id'])
+                            replay,a['recovery_cursor'],ts-.2),
+                            a['id'], a['baseline_at'])
             else:
-                if a.get('departure_required') and a.get('post_rub_at') is None:
+                if a.get('departure_required') and baseline_ready_at(a) is None:
                     self._phase('WAIT_FOR_JEWEL_DEPARTURE','Recording continues. Rubbing end is uncertain until the associated jewel is observed outside the stone.',a)
                 elif not contact_armed:
                     self._phase('WAIT_FOR_CONTACT','Waiting for jewel overlap inside the stone; movement or hand coverage alone does not start rubbing evidence.',a)
@@ -2781,6 +2995,12 @@ class ContinuousMonitor(threading.Thread):
             self._phase('WAIT_FOR_STONE', 'Waiting for a clear stone to save the before image; recording continues.')
 
     def _finish(self, ts, issue=None, reason=None):
+        if self.active is not None:
+            job=self.active.get('_clear_stone_job')
+            if job is not None:
+                capture_clear_stone(self,self.active,job[1],job[3],ts,(),allow_request=False)
+            # Futures and retained raw camera frames must never enter the spool.
+            self.active.pop('_clear_stone_job',None)
         tail_end=None
         if self.active is not None and self.active.get('multi_region') is not None:
             self._multi_drain(self.active, wait=not self._independent(self.active))
@@ -2860,11 +3080,13 @@ class ContinuousMonitor(threading.Thread):
         return min(poses, key=lambda p: abs(p[0]-ts))[1] if poses else None
 
     def _queue_finalization(self,a):
-        a['backup_queued_at']=time.monotonic()
+        a['finalization_queued_at']=time.monotonic()
         a['performance_timings']={}
-        if self.backup_config['enabled']:
-            a['backup_status']='PENDING'
-            self.emit('backup_pending',jewel_id=a['jewel_id'],token=a['id'],status='PENDING')
+        a['_saved_acid_observations']={key:item for key,item in self.acid_observations.snapshot() if key[0]==a['id']}
+        a['_saved_mark_observations']={key:item for key,item in self.mark_observations.snapshot() if key[0]==a['id']}
+        a['_saved_raw_mark_observations']={key:item for key,item in self.raw_mark_observations.snapshot() if key[0]==a['id']}
+        a['_saved_gold_observations']={ts:item for ts,item in self.gold_observations.snapshot()
+                                      if a['started']<=ts<=a['finished']}
         # At most two finalization snapshots retain camera-sized arrays in RAM.
         # Overload goes to a durable local spool, never an unbounded model queue.
         with self.final_lock:
@@ -2927,9 +3149,10 @@ class ContinuousMonitor(threading.Thread):
 
     def _recover_and_save(self, a):
         try:
-            if self.backup_config['enabled']:
-                atomic_json(a['directory']/'backup_status.json',dict(status='PENDING',cycle_id=a['id']))
-            self._save(a)
+            with RECOVERY_SLOT:
+                queued_at=a.get('finalization_queued_at',time.monotonic())
+                a.setdefault('performance_timings', {})['queue_seconds'] = time.monotonic()-queued_at
+                self._save(a)
         except Exception as exc:
             # Preserve a visible terminal record even if a model/file operation failed.
             a['issues'].append('Recovery/save error: '+str(exc))
@@ -2951,6 +3174,7 @@ class ContinuousMonitor(threading.Thread):
                  'stone_coordinate_mode','stone_pose_recoveries','reference_alignment_uncertain','prebaseline_acid_checks','clearance_advisories','baseline_region_status','baseline_source','baseline_history','baseline_rejections',
                  'contact_closed_at','contact_close_reason','previous_acid_state','residue_warning','acid_search_stopped_at', 'recording_trigger',
                  'post_rub_contact_at','post_rub_at','post_rub_acid_candidate_at',
+                 'hand_clear_at','hand_clear_since','hand_clear_evidence','stone_clearance_status',
                  'departure_required','rub_departure','baseline_invalidations','fresh_application_status',
                  'activity_object','activity_release','pickup_extensions',
                  'baseline_recovery_validation','acid_candidate_resolutions','workflow_history_notes','acid_visual_candidates',
@@ -2966,7 +3190,14 @@ class ContinuousMonitor(threading.Thread):
         record['provisional_reference_timestamps']=[item['timestamp'] for item in a.get('provisional_reference_frames',())]
         record.update(recording_assignment(a))
         photo_id=record.get('jewel_id') if record.get('jewel_id') is not None else record.get('recording_candidate_id')
-        record['recording_jewel_image']=self.jewels.get(photo_id,{}).get('image')
+        jewel_image=self.jewels.get(photo_id,{}).get('image')
+        record['recording_jewel_image']=jewel_image or a.get('pickup_image')
+        record['recording_jewel_image_source']='JEWEL_CROP' if jewel_image else 'GRIP_TRIGGER_FALLBACK'
+        record['clear_stone_image']=a.get('clear_stone_image')
+        record['clear_stone_timestamp']=a.get('clear_stone_timestamp')
+        record['rub_photo_label']='Rub mark not confirmed' if a.get('mask') is None else 'Confirmed rubbed mark'
+        record['rub_photo_source']=('VERIFIED_MASK' if a.get('mask') is not None else
+                                    'CLEAR_STONE_FALLBACK' if a.get('clear_stone_image') else 'CONTACT_PHOTO')
         if record['recording_assignment']=='PROVISIONAL':
             record['recording_assignment_note']='Single pickup candidate only; jewel identity remains unconfirmed.'
         record.update(cycle_id=a['id'],revision=a.get('version'),prediction=None, acid_status='NOT_DETECTED', record_path=str(a['directory']/'manifest.json'),
@@ -3046,7 +3277,8 @@ class ContinuousMonitor(threading.Thread):
             if surface_covered(frame, box_of(current)):
                 continue
             try:
-                _, _, found = self._detect(frame, ts, box_of(current), a['id'])
+                found = self._replay_acid(a,frame,ts,box_of(current),a.get('_recovery_budget') or RecoveryBudget(self.recovery_mode))
+                if found is None:continue
             except Exception as exc:
                 a['issues'].append('Acid-area recovery unavailable: '+str(exc))
                 break
@@ -3076,8 +3308,8 @@ class ContinuousMonitor(threading.Thread):
             clear=self._pose_known(a,ts) and not surface_covered(frame,box_of(quad))
             if not clear:
                 verifier.observe(frame,quad,[],ts,False);continue
-            _,_,found=self._detect(frame,ts,box_of(quad),a['id'])
-            verifier.observe(frame,quad,found,ts)
+            found=self._replay_acid(a,frame,ts,box_of(quad),a.get('_recovery_budget') or RecoveryBudget(self.recovery_mode))
+            if found is not None:verifier.observe(frame,quad,found,ts)
         return verifier
 
     def _multi_rub_overview(self,a):
@@ -3111,6 +3343,9 @@ class ContinuousMonitor(threading.Thread):
     def _save(self, a):
         # Allow the independent recorder to persist the newest queued evidence.
         self.journal.flush_through(a['finished'])
+        a['_recovery_budget'] = RecoveryBudget(self.recovery_mode)
+        a['_finalization_started'] = time.perf_counter()
+        a['_cpu_started'] = time.process_time()
         if a.get('multi_region') is not None:
             session = a['multi_region']
             a['multi_region_result'] = (self._reaction_worker().finish(a) if self._independent(a) else
@@ -3136,12 +3371,19 @@ class ContinuousMonitor(threading.Thread):
                 record['rubbing_clip'] = self.journal.clip(a['started']-4,a['finished'],a['directory']/'jewel_activity.avi')
                 # One activity clip is shared by all test records.
                 record['acid_clip'] = record['rubbing_clip']
+                self._attach_processing_metrics(a,record)
                 self._commit(record)
                 return
         a.setdefault('performance_timings',{})
         recovery_started=time.perf_counter()
         start, end = a['started'], a['finished']
         self._resolve_transient_acid_candidates(a)
+        candidate_roi=a.get('baseline_candidate_roi')
+        if (a.get('nonblocking_reference') and not a.get('validated_baseline')
+                and candidate_roi is not None and not self._acid_cancelled(a['id'])):
+            observed,bbox,quad=candidate_roi
+            self._handoff_recorded_baseline(a,dict(baseline_timestamp=a.get('baseline_at'),
+                                                 timestamp=observed,bbox=bbox,quad=quad))
         if a.get('baseline_at') is None and self._first_acid_candidate(a) is not None and not self._acid_cancelled(a['id']):
             self._restore_missing_baseline(a)
         if (a['acid_onset'] is None and surface_ready_at(a) is not None and self.detector is not None
@@ -3150,10 +3392,11 @@ class ContinuousMonitor(threading.Thread):
             if not a.get('acid_baseline_checked'):
                 quad = self._quad_at(a, surface_ready_at(a))
                 if quad is not None and a.get('return_frame') is not None:
-                    _, _, baseline_found = self._detect(a['return_frame'], surface_ready_at(a), box_of(quad), a['id'])
+                    baseline_found = self._replay_acid(a,a['return_frame'],surface_ready_at(a),box_of(quad),a['_recovery_budget'])
                     # Match live handling: baseline boxes are observations only.
-                    a['baseline_acid_detections'] = baseline_found
-                    a['acid_baseline_checked'] = True
+                    if baseline_found is not None:
+                        a['baseline_acid_detections'] = baseline_found
+                        a['acid_baseline_checked'] = True
             recovery = dict(a, fresh_gate=a['fresh_gate'].fork())
             # The active search is cancelled at stop; this bounded export uses
             # its own cancellation token and uses the same detector/clear-patch checks as live capture.
@@ -3192,7 +3435,10 @@ class ContinuousMonitor(threading.Thread):
             a['fresh_acid_status'] = 'CLEAR_PATCH_NOT_CONFIRMED'
             reasons = sorted({c['reason'] for c in verifier.pending})
             a['issues'].append('Acid candidates remained unverified: '+', '.join(reasons)+'. Applicator/hand visibility and patch persistence are visual checks only.')
-        contact=recover_contact(self.journal,a,self.rub_observer,self._picture)
+        contact=recover_contact(self.journal,a,self.rub_observer,self._picture,
+            observation_lookup=(lambda ts,frame,stone:self._gold_contact_from_live(a,ts,frame,stone))
+                               if self.recovery_mode!=RECOVERY_MODES[1] else None,
+            budget=a['_recovery_budget'])
         recovered_region=contact.pop('_contact_region',None)
         if recovered_region is not None and not a['live_rub']:
             a['contact_region']=recovered_region if a.get('contact_region') is None else a['contact_region']|recovered_region
@@ -3207,7 +3453,34 @@ class ContinuousMonitor(threading.Thread):
             for index in indices:
                 entry=entries[index]
                 try:
-                    result=a['reference'].after(self.models,self.journal.read(entry),entry['timestamp'],self._quad_at(a,entry['timestamp']))
+                    ts=entry['timestamp']
+                    quad=self._quad_at(a,ts)
+                    key=(a['id'],ts,a['reference'].timestamp,np.asarray(quad,np.float32).tobytes())
+                    cached=(a.get('_saved_mark_observations',{}).get(key) or self.mark_observations.get(key)
+                            if self.recovery_mode!=RECOVERY_MODES[1] else None)
+                    source_key=(a['id'],ts)
+                    cached_mask=(a.get('_saved_raw_mark_observations',{}).get(source_key) or
+                                 self.raw_mark_observations.get(source_key)
+                                 if self.recovery_mode!=RECOVERY_MODES[1] else None)
+                    if cached is not None:
+                        a['_recovery_budget'].reuse('mark')
+                        result=dict(cached)
+                        if result['status']=='NEW_RUB':
+                            frame=self.journal.read(entry)
+                            result['frame']=frame
+                            result['roi_mask']=project_mask(result['new_mask'],frame.shape,result['frame_to_reference'])
+                            result['display_roi_mask']=project_mask(result['display_mask_reference'],frame.shape,result['frame_to_reference'])
+                            result['photo']=draw_acid_roi(frame.copy(),result['display_roi_mask'])
+                    elif quad is not None and cached_mask is not None:
+                        a['_recovery_budget'].reuse('mark')
+                        shape,packed,boxes=cached_mask
+                        frame=self.journal.read(entry)
+                        marks=np.unpackbits(packed,count=shape[0]*shape[1]).reshape(shape)*255
+                        result=a['reference'].after(self.models,frame,ts,quad,observe_marks=lambda:(marks,boxes))
+                    elif quad is not None and a['_recovery_budget'].allow('mark'):
+                        result=a['reference'].after(self.models,self.journal.read(entry),ts,quad)
+                    else:
+                        continue
                     if result['status']=='NEW_RUB':candidates.append(result)
                     else:a['mask_reason']=evidence_reason(result['message'])
                 except Exception as exc:a['mask_reason']=evidence_reason(exc)
@@ -3244,17 +3517,6 @@ class ContinuousMonitor(threading.Thread):
                 a['mask_reason']='Insufficient independent clear frames before acid/session end.'
         a['performance_timings']['rubbing_verification_seconds']=time.perf_counter()-rubbing_started
         a['performance_timings']['existing_recovery_seconds']=time.perf_counter()-recovery_started
-        # Additional analysis owns independent models in a low-priority process.
-        # It sees this finished cycle only, and never changes the active cycle.
-        if self.backup_config['enabled']:
-            if a.get('acid_onset') is not None:
-                self._recover_acid_area(a,a['acid_onset'],min(end,a['acid_onset']+5))
-            from backup_recovery import recover
-            try:
-                recover(self,a,contact)
-            except Exception as exc:
-                a['backup']=dict(status='REVIEW_REQUIRED',reason=str(exc))
-            onset=a['acid_onset']
         if onset is not None:
             outdated=[note for note in a['issues'] if note.startswith('Acid not confirmed after genuine SOP inactivity.')]
             if outdated:
@@ -3351,7 +3613,7 @@ class ContinuousMonitor(threading.Thread):
             reaction_times=[]
             training_frame_times = []
             rejected_reaction=[]
-            def frames(lo, hi, verify_reaction=False, fps=5, limit=None):
+            def frames(lo, hi, verify_reaction=False, fps=5, limit=None, verify_baseline=False):
                 result = []
                 selected_times = []
                 entries=self.journal.between(lo,hi,fps=fps)
@@ -3359,6 +3621,20 @@ class ContinuousMonitor(threading.Thread):
                 for entry in entries:
                     frame = self.journal.read(entry)
                     quad=self._quad_at(a,entry['timestamp'])
+                    if verify_baseline:
+                        source=entry['timestamp']
+                        if (timing_rejection(a,source,self._first_acid_candidate(a))
+                                or quad is None or source_quad is None):
+                            continue
+                        check=(self.baseline_hands.request(frame,quad,source)
+                               if self.baseline_hands is not None else None)
+                        hand_check=(lambda region,timestamp: self.baseline_hands.reason(check,region,wait=True)) if self.baseline_hands is not None else None
+                        support=acid_roi_support(footprint(detector_box,source_quad))
+                        if hand_check is not None and hand_check(support,source) is not None:
+                            continue
+                        if a.get('nonblocking_reference') and check is not None:
+                            if comparison_obstruction(normalized(frame,quad),check.result(),support) is not None:
+                                continue
                     crop = extract_crop(frame,box,source_quad,quad)
                     if verify_reaction:
                         known=self._pose_known(a,entry['timestamp'])
@@ -3374,10 +3650,24 @@ class ContinuousMonitor(threading.Thread):
                         selected_times.append(entry['timestamp'])
                 training_frame_times.append(selected_times)
                 return result
-            baseline_start=a.get('baseline_at') or a.get('returned') or onset-2
+            baseline_start=a.get('baseline_at')
+            if baseline_start is None:
+                baseline_start=a.get('returned') if a.get('returned') is not None else onset-2
             baseline_end=min(baseline_start+2,a.get('application_candidate_at') or onset,
                              self._first_acid_candidate(a) or onset,onset)
-            baseline = frames(baseline_start,baseline_end-.001,limit=20)
+            baseline = frames(baseline_start,baseline_end-.001,limit=20,verify_baseline=True)
+            # A recorded gap must not discard a previously validated real anchor.
+            anchor=a.get('return_frame')
+            if (not baseline and anchor is not None and source_quad is not None
+                    and a.get('return_frame_timestamp')==baseline_start and baseline_start<baseline_end):
+                anchor_quad=self._quad_at(a,baseline_start)
+                if (anchor_quad is not None and not timing_rejection(a,baseline_start,self._first_acid_candidate(a))
+                        and self._baseline_quality(a,wait=True)['status']=='USABLE_COMPARISON'):
+                    baseline=[extract_crop(anchor,box,source_quad,anchor_quad)]
+                    training_frame_times[0]=[baseline_start]
+            baseline,training_frame_times[0],capture=lock_baseline(
+                baseline,training_frame_times[0],cutoff=baseline_end,window_start=baseline_start)
+            record.update(capture)
             transition = frames(baseline_end,onset,fps=15,limit=225)
             if not transition and a.get('acid_source_frame') is not None:
                 source=a['acid_source_frame']
@@ -3389,8 +3679,7 @@ class ContinuousMonitor(threading.Thread):
             record['reaction_crop_alignment'] = 'verified_detector_box_with_stone_motion_alignment'
             record['classification_roi_source']='DETECTOR_BOX_PLUS_45_PERCENT_PADDING'
             record['classification_baseline_window']=[baseline_start,baseline_end]
-            record['available_baseline_seconds']=max(0.,baseline_end-baseline_start)
-            record['baseline_capture_status']='COMPLETE' if baseline_end-baseline_start>=1.9 else 'INCOMPLETE_EARLY_APPLICATION'
+            record['available_baseline_seconds']=capture['baseline_capture_available_seconds']
             record['reaction_observation_end']=reaction_end
             record['reaction_visibility_scope']='ACID_DETECTOR_ROI_WITH_MARGIN'
             record['reaction_roi_margin']=ACID_ROI_MARGIN
@@ -3509,13 +3798,14 @@ class ContinuousMonitor(threading.Thread):
             if baseline_usable and verified_crop and baseline and transition and observation and complete:
                 export = dict(dataset_version='jewel_acid_prediction_v1',
                     created_at=datetime.fromtimestamp(a['started']).astimezone().isoformat(),
-                    camera_shape=[h,w,3], baseline_seconds=baseline_end-baseline_start,
+                    camera_shape=[h,w,3], baseline_seconds=capture['baseline_capture_available_seconds'],
                     observation_seconds=reaction_end-onset, capture_fps=5,
                     detector_model=record.get('acid_detector_model', ''),
                     detector_sha256=record.get('acid_detector_sha256'),
                     detector_bbox=list(detector_box), reaction_bbox=list(box),
                     detector_confidence=a.get('detector_confidence', 0.),
                     acid_grade='', transition_fps=15)
+                export.update(capture)
                 for phase, images, timestamps in zip(
                         ('baseline','transition','observation'),
                         (baseline,transition,observation), training_frame_times):
@@ -3527,7 +3817,9 @@ class ContinuousMonitor(threading.Thread):
                         if not cv2.imwrite(str(a['directory']/relative),image):
                             raise OSError('Could not save temporal training frame')
                         entry=dict(path=relative)
-                        if phase != 'baseline':
+                        if phase == 'baseline':
+                            entry['source_timestamp']=timestamp
+                        else:
                             entry['offset_seconds']=timestamp-(baseline_end if phase=='transition' else onset)
                         entries.append(entry)
                     export[phase+'_frames']=entries
@@ -3557,32 +3849,78 @@ class ContinuousMonitor(threading.Thread):
         try:save_visual_evidence(self,a,record)
         except (OSError,ValueError,cv2.error) as exc:
             record.setdefault('acid_visual_evidence',{})['error']=str(exc)
+        self._attach_processing_metrics(a,record)
         self._commit(record)
+
+    def _attach_processing_metrics(self,a,record):
+        record['recovery_metrics']=a['_recovery_budget'].summary()
+        record['recovery_metrics'].update(
+            acid_recovered=bool(a.get('acid_recovered')),
+            rubbing_recovered=a.get('rubbing_status')=='RUBBING_RECOVERED_FROM_CLIP',
+            mask_recovered=a.get('mask_status')=='RECOVERED_FROM_CLIP')
+        record['performance_timings']['finalization_seconds']=time.perf_counter()-a['_finalization_started']
+        record['performance_timings']['process_cpu_seconds_during_finalization']=time.process_time()-a['_cpu_started']
+        with self.performance_lock:
+            samples=[t for ts,t in self.live_samples if a['started']<=ts<=a['finished']]
+            inference=[elapsed for ts,elapsed in self.live_inference if a['started']<=ts<=a['finished']]
+        if len(samples)>1 and samples[-1]>samples[0]:
+            record['performance_timings']['live_gold_fps']=(len(samples)-1)/(samples[-1]-samples[0])
+        if inference:
+            record['performance_timings']['live_acid_mean_seconds']=float(np.mean(inference))
+        record['performance_timings']['journal_frames']=len(self.journal.between(a['started'],a['finished']))
+        record['performance_timings']['finalizer_pending']=self.final_pending
+        record['performance_timings']['finalizer_spooled']=sum(1 for _ in self.deferred_dir.glob('*.pkl'))
+        acid_rows=dict(a.get('_saved_acid_observations',{}))
+        acid_rows.update((key,item) for key,item in self.acid_observations.snapshot() if key[0]==a['id'])
+        rows=[dict(source_timestamp=key[1],stone=list(key[2]),detections=value[0],origin=value[1])
+              for key,value in sorted(acid_rows.items())]
+        record['acid_model_observations']=rows
+        record['rub_model_observations']=[
+            dict(source_timestamp=key[1],reference_timestamp=key[2],status=item['status'],
+                 boxes=item.get('rub_detection_boxes',[]))
+            for key,item in a.get('_saved_mark_observations',{}).items()]
+        record['gold_contact_observations']=[
+            dict(source_timestamp=ts,boxes=item[2].tolist(),confidence=item[1].tolist())
+            for ts,item in a.get('_saved_gold_observations',{}).items()]
+        record['geometry_observations']=[
+            dict(source_timestamp=ts,quad=np.asarray(quad).tolist()) for ts,quad in a.get('poses',())]
+        record['hand_observations']=[]
+        for ts,future in a.get('baseline_hand_samples',{}).items():
+            if future is None or not future.done() or future.cancelled() or future.exception() is not None:
+                continue
+            observation=future.result()
+            record['hand_observations'].append(dict(source_timestamp=ts,status=observation.get('status'),
+                                                    landmarks=observation.get('landmarks',[])))
+        audit=self.directory/'observations'/f"{a['id']}.json"
+        audit.parent.mkdir(exist_ok=True)
+        fields=('acid_model_observations','rub_model_observations','gold_contact_observations',
+                'geometry_observations','hand_observations')
+        atomic_json(audit,dict(cycle_id=a['id'],**{key:record.pop(key) for key in fields}))
+        record['model_observation_log']=str(audit)
+
+    def _performance_log(self, event, payload):
+        with self.performance_lock:
+            try:
+                with (self.directory/'pipeline_performance.jsonl').open('a',encoding='utf-8') as handle:
+                    handle.write(json.dumps(dict(event=event,**payload))+'\n')
+            except OSError:
+                pass  # Diagnostics must not block capture or evidence publication.
 
     def _commit(self, record):
         freshness_unverified=record.get('fresh_application_status') in ('UNVERIFIED','UNCERTAIN')
         identity_uncertain=(record.get('reference_provisional') or record.get('recording_assignment') in ('PROVISIONAL','UNASSIGNED') or
                 (record.get('rub_departure') or {}).get('association')=='UNASSIGNED_ACTIVITY_OBJECT')
         if freshness_unverified:record['sop_review_status']='REVIEW_REQUIRED'
-        if self.backup_config['enabled']:
-            backup=record.get('backup') or {}
-            verified=(record.get('rubbing_verified') and record.get('mask_evidence_status')=='VERIFIED'
-                and record.get('acid_onset') is not None and record.get('acid_area_bbox')
-                and record.get('prediction') and record.get('reaction_coverage_status')=='COMPLETE'
-                and record.get('acid_target_status')=='ACID_OVERLAPS_NEW_RUB' and not freshness_unverified)
-            record['sop_review_status']='VERIFIED' if verified and not backup.get('timed_out') else 'REVIEW_REQUIRED'
-            if backup.get('status')=='REVIEW_REQUIRED':record['sop_review_status']='REVIEW_REQUIRED'
-            if identity_uncertain:record['sop_review_status']='REVIEW_REQUIRED'
-            timings=record.setdefault('performance_timings',{})
-            for stage in ('video_decoding_seconds','edgesam_inference_seconds','rubbing_verification_seconds','acid_verification_seconds','classification_seconds'):
-                timings.setdefault(stage,0.)
-            atomic_json(Path(record['record_path']).with_name('backup_status.json'),dict(
-                status=record['sop_review_status'],backup=backup,timings=timings))
-            diagnostics=PURITY_DATA/'diagnostics'
-            diagnostics.mkdir(exist_ok=True)
-            metrics=dict(cycle_id=record.get('cycle_id'),session=str(self.directory),logged_at=time.time(),status=record['sop_review_status'],**timings)
-            for log in (self.directory/'backup_performance.jsonl',diagnostics/'backup_performance.jsonl'):
-                with log.open('a') as handle:handle.write(json.dumps(metrics)+'\n')
+        verified = (record.get('rubbing_verified') and record.get('mask_evidence_status')=='VERIFIED'
+                    and record.get('acid_onset') is not None and record.get('acid_area_bbox')
+                    and record.get('prediction') and record.get('reaction_coverage_status')=='COMPLETE'
+                    and record.get('acid_target_status')=='ACID_OVERLAPS_NEW_RUB' and not freshness_unverified)
+        record['sop_review_status'] = 'VERIFIED' if verified and not identity_uncertain else 'REVIEW_REQUIRED'
+        timings = record.setdefault('performance_timings', {})
+        metrics = dict(cycle_id=record.get('cycle_id'), logged_at=time.time(),
+                       status=record['sop_review_status'], recovery=record.get('recovery_metrics', {}),
+                       **timings)
+        self._performance_log('finalization', metrics)
         if identity_uncertain:record['sop_review_status']='REVIEW_REQUIRED'
         archived=False
         try:

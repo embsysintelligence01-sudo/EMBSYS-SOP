@@ -97,6 +97,36 @@ class ContinuousUITests(unittest.TestCase):
             self.window.reset_timer.stop()
             self.window.worker = None
 
+    def test_reset_reconnects_after_camera_release_while_previous_session_saves(self):
+        entered,release,camera_release=threading.Event(),threading.Event(),threading.Event()
+
+        class SlowSession(app.Worker):
+            def run(self):
+                entered.set()
+                camera_release.wait(3)
+                self.packet_capture_stopped.set()
+                release.wait(3)
+
+        worker=SlowSession(0,[],continuous=True)
+        self.window.worker=worker
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            with patch.object(self.window,'toggle_connect') as reconnect:
+                self.window.rearm()
+                QtTest.QTest.qWait(150)
+                reconnect.assert_not_called()
+                camera_release.set()
+                QtTest.QTest.qWait(250)
+                reconnect.assert_called_once()
+                self.assertTrue(worker.isRunning())
+                self.assertIn(worker,self.window.retiring_workers)
+        finally:
+            camera_release.set()
+            release.set()
+            worker.wait(1500)
+            self.qt.processEvents()
+
     def test_missing_mask_note_does_not_replace_acid_result_in_table(self):
         record = dict(prediction=dict(prediction='non_gold', confidence=.94),
                       rubbing_status='UNCONFIRMED', mask_status='UNCONFIRMED',

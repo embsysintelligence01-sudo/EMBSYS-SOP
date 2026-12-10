@@ -87,7 +87,14 @@ def write_session_report(path, directory, work, flow, result, finish_t, clock_te
         canvas.drawRightString(width-margin, 16, f'VISUAL AUDIT | {page:02d}')
 
     def sealing_label():
+        if flow.sealed and flow.sealing_method == 'classifier_confirmed':
+            return 'SEALED (CLASSIFIER)'
         return 'SEALED (INFERRED)' if flow.sealed else 'INCOMPLETE / REVIEW'
+
+    sealing_explanation = ('Sealed classification was confirmed across multiple frames; hands may be on the packet. '
+        'Adhesive strength is not measured.' if flow.sealed and flow.sealing_method == 'classifier_confirmed' else
+        'Sealing is inferred from verified strip removal; adhesive closure and strength are not measured.'
+        if flow.sealed else result.get('sealing_verification_note', 'Sealing not verified.'))
 
     # Up to three cards fit on each overview. Two-jewel sessions have one overview.
     chunks = [records[i:i+3] for i in range(0, len(records), 3)] or [[]]
@@ -145,8 +152,7 @@ def write_session_report(path, directory, work, flow, result, finish_t, clock_te
         if result.get('placement_review_required'):
             ids=', '.join(f'J{jid}' for jid in result.get('unconfirmed_placements',[]))
             text('PLACEMENT REVIEW: '+ids+' unconfirmed. Sealing does not verify packet contents.', margin, 108, 7, TEAL, True)
-        text('Placement follows the pickup-owned transfer. Sealing is inferred from verified strip removal; '
-             'adhesive closure and strength are not measured. Packet rotation itself is not verified.',
+        text('Placement follows the pickup-owned transfer. '+sealing_explanation,
              margin, 87, 8)
         model=result.get('packet_opening_model',{})
         accuracy=model.get('validation',{}).get('accuracy')
@@ -171,11 +177,19 @@ def write_session_report(path, directory, work, flow, result, finish_t, clock_te
         gap = 14
         panel_w = (usable-gap)/2
         for index, (label, suffix, event_t) in enumerate([
-                ('01 / Pickup', 'pickup', j.started),
-                ('02 / Packet interaction', 'entry', j.entry if j.entry is not None else j.interaction_at)]):
+                ('01 / Pickup', 'pickup', j.pickup_evidence.get('timestamp') if j.trigger_state else j.started),
+                ('02 / Packet interaction', 'entry', j.interaction_at if j.trigger_state else j.entry if j.entry is not None else j.interaction_at)]):
             x = margin+index*(panel_w+gap)
             text(label, x, top, 10, TEAL, True, panel_w)
-            picture(work / f'J{j.id}_{suffix}.jpg', x, top-24, panel_w, 140)
+            source = work / f'J{j.id}_{suffix}.jpg'
+            if suffix == 'pickup' and j.trigger_state:
+                source = work / j.pickup_evidence.get('frame', '__pickup_not_observed__')
+                if j.pickup_evidence.get('status') != 'observed':
+                    text('Actual pickup not observed in available pre-roll.', x+6, top-38, 9, TEAL, limit=panel_w-12)
+                else:
+                    picture(source, x, top-24, panel_w, 140)
+            else:
+                picture(source, x, top-24, panel_w, 140)
             text(timestamp(event_t), x, top-171, 8, limit=panel_w)
         top -= 202
         text('03 / Placement frame' if record.get('placement_frame') else '03 / Placement result retained',
@@ -252,8 +266,8 @@ def write_session_report(path, directory, work, flow, result, finish_t, clock_te
     # Use the actual sealing-time frame, never the later rotated/OCR frame.
     picture(work / 'sealed.jpg', margin, top-27, usable, 320)
     text('Sealing image captured: '+timestamp(sealing_end), margin, top-362, 9)
-    text('Sealing starts at the first validated strip detection, independently of jewel placement results. '
-         'Sealing ends when strip removal is confirmed; rotation and OCR are recorded separately.',
+    text('Sealing starts with strip presence or a sealed-classifier candidate. '
+         'Number capture and Finish / Save run independently of sealing verification.',
          margin, top-387, 9)
     if result.get('placement_review_required'):
         text('JEWEL PLACEMENTS UNCONFIRMED: '+', '.join(f'J{jid}' for jid in result.get('unconfirmed_placements',[])),
@@ -268,7 +282,77 @@ def write_session_report(path, directory, work, flow, result, finish_t, clock_te
         text(f"Hand overlap observed in {hand_warning['observations']} sealing observations "
              f"({timestamp(hand_warning.get('first_at'))} to {timestamp(hand_warning.get('last_at'))}). "
              'Removal verification waits for landmark hand clearance at the packet.', margin, 94, 7, TEAL)
-    text('Sealing is inferred from verified strip removal; adhesive closure and strength are not measured.',
+    text(sealing_explanation,
          margin, 64, 8)
     canvas.showPage()
+    if result.get('packet_classifier_model'):
+        header('Packet classification | Verification details', 'Five-class packet view and sealing observations')
+        top = height-135
+        text(result.get('sealing_verification_note', 'Sealing not verified.'), margin, top, 12, TEAL, True)
+        top -= 55
+        text('Verification method: '+str(result.get('sealing_method') or 'not verified'), margin, top, 10)
+        state = result.get('packet_classification', {})
+        confidence = state.get('confidence')
+        score = f'{confidence:.1%}' if confidence is not None else 'unavailable'
+        text('Current prediction: '+str(state.get('status', 'unavailable'))+' | Confidence: '+score,
+             margin, top-25, 10)
+        display_score = state.get('display_confidence')
+        display_score = f'{display_score:.1%}' if display_score is not None else 'unavailable'
+        text('Smoothed display: '+str(state.get('display_status', 'unavailable'))+' | '+display_score+
+             (' | held (not fresh evidence)' if state.get('display_held') else ' | fresh'), margin, top-47, 9)
+        top -= 85
+        text('OBSERVED PACKET VIEWS', margin, top, 11, TEAL, True)
+        for label, count in result.get('packet_visibility_observations', {}).items():
+            top -= 25
+            text(label.replace('_', ' ').title()+': '+str(count)+' observations', margin, top, 10)
+        top -= 45
+        confirmation = result.get('classifier_confirmation') or {}
+        if confirmation:
+            text('Sealed classifier evidence: '+str(confirmation.get('hits', 0))+' observations | '+
+                 timestamp(confirmation.get('first_at'))+' to '+timestamp(confirmation.get('confirmed_at')),
+                 margin, top, 9)
+            text('Hands on packet at confirmation: '+str(not confirmation.get('hands_clear', True)),
+                 margin, top-28, 9)
+            top -= 65
+        text('Backside and hidden strip views never count as strip absence. An open mouth or uncertain view '
+             'does not confirm sealing. Strip-removal verification requires clear hands and a visible strip area.',
+             margin, top, 10)
+        text('Packet number: '+str(packet)+' | '+number.get('status', 'not captured'), margin, top-70, 10)
+        text('Stopping ends capture without waiting for sealing or a packet number. Incomplete verification '
+             'is retained in this report.', margin, top-105, 10)
+        model = result['packet_classifier_model']
+        text('Classifier: '+model.get('status', 'unavailable')+' | '+model.get('message', model.get('path', '')),
+             margin, 100, 8)
+        canvas.showPage()
+    if result.get('trigger_mode', 'Current Logic') != 'Current Logic':
+        mode = result['trigger_mode']
+        episodes = (result.get('trigger_comparison', {}).get('episodes', []) if mode == 'Compare Only'
+                    else result.get('trigger_episodes', []))
+        groups = [episodes[i:i+2] for i in range(0, len(episodes), 2)] or [[]]
+        for batch in groups:
+            header('Jewellery transfer | Developer evidence', mode)
+            top = height-135
+            text('Current Logic remains authoritative; landmark results below are shadow observations.' if mode == 'Compare Only'
+                 else 'Pickup, transfer, boundary entry, release and placement are independent observations.', margin, top, 9, TEAL, True)
+            top -= 40
+            if not batch:
+                text('No qualifying jewellery grip was observed. No pickup or insertion was invented.', margin, top, 10)
+            for episode in batch:
+                card(margin, top, usable, 230)
+                jid = episode.get('jewel_id')
+                owner = 'J'+str(jid) if jid is not None else 'Identity pending; candidates '+str(episode.get('candidate_ids', []))
+                text('Event '+str(episode.get('event_id'))+' | '+owner+' | Hand '+str(episode.get('hand_id')),
+                     margin+10, top-10, 11, TEAL, True)
+                for row, key in enumerate(('identity', 'pickup', 'transfer', 'interaction', 'entry', 'release', 'placement')):
+                    text(key.title()+': '+str(episode.get(key, 'PENDING')), margin+10, top-36-row*15, 9)
+                text('Grip / recording: '+timestamp(episode.get('started_at'))+' | Pickup confirmed: '+timestamp(episode.get('pickup_confirmed_at')),
+                     margin+10, top-147, 8)
+                onset = episode.get('pickup_evidence', {})
+                text('Pickup image: '+onset.get('status', 'not_observed')+' | Source: '+onset.get('source', 'no substitute image'),
+                     margin+10, top-164, 8)
+                text(episode.get('reason', ''), margin+10, top-184, 8, limit=usable-20)
+                top -= 247
+            text('Packet-body boundary evidence does not locate the physical mouth or prove hidden contents. '
+                 'Landmark hand observations are shared with sealing; no additional hand model is run.', margin, 93, 8)
+            canvas.showPage()
     canvas.save()

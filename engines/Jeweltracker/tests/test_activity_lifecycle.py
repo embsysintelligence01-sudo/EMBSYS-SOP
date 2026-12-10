@@ -90,7 +90,7 @@ class ActivityObservationTests(unittest.TestCase):
 
     def test_archive_failure_is_not_displayed_as_saved(self):
         with monitor_case() as (m,events):
-            m.backup_config['enabled']=False;m.last_cycle_id='failed'
+            m.last_cycle_id='failed'
             record=dict(cycle_id='failed',record_path=str(m.directory/'failed.json'),issues=[])
             with patch('engines.purity.workflow.atomic_json',side_effect=OSError('disk full')),patch.object(m,'request_report'):
                 m._commit(record)

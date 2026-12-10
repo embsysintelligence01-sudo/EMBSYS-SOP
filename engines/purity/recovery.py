@@ -4,7 +4,7 @@ import numpy as np
 from sop_evidence import contact_region, local_motion
 
 
-def recover_contact(journal, cycle, observer, save_picture):
+def recover_contact(journal, cycle, observer, save_picture, observation_lookup=None, budget=None):
     start=cycle['started']
     end=min(cycle.get('returned') or cycle['finished'],
             cycle['acid_onset']-.05 if cycle.get('acid_onset') is not None else cycle['finished'])
@@ -57,7 +57,14 @@ def recover_contact(journal, cycle, observer, save_picture):
         gray,motion=local_motion(gray,frame,stone)
         geometry=np.asarray(stone)
         try:
-            ev=observer(frame,stone) if observer is not None else None
+            cached=observation_lookup(ts,frame,stone) if observation_lookup is not None else None
+            if cached is not None:
+                ev=cached[0]
+                if budget is not None:budget.reuse('gold')
+            elif observer is not None and (budget is None or budget.allow('gold')):
+                ev=observer(frame,stone)
+            else:
+                ev=None
         except Exception as exc:
             if len(model_errors)<3:model_errors.append(str(exc))
             ev=None

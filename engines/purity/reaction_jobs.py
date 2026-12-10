@@ -4,6 +4,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
+from engines.purity.selective_recovery import RECOVERY_MODES, RecoveryBudget, sample_indices
 
 CLASSIFICATION_MODES=('Current Logic','Independent Background Classification')
 
@@ -78,17 +79,26 @@ class ReactionJobs:
         for start,end,fps,limit in ((test['baseline_at'],baseline_end-.001,5,20),
                 (baseline_end,onset,15,225),(onset,min(onset+5,session.finished),5,35)):
             for entry in self.monitor.journal.between(start,end,fps=fps)[:limit]:entries[entry['timestamp']]=entry
-        for ts,entry in entries.items():
+        mode=getattr(self.monitor,'recovery_mode',RECOVERY_MODES[0])
+        budget=RecoveryBudget(mode,max_calls=12)
+        missing=[]
+        for ts,entry in sorted(entries.items()):
             sample=min(session.samples,key=lambda s:abs(s['timestamp']-ts),default=None)
             near=sample is not None and abs(sample['timestamp']-ts)<=.3
             if near and sample.get('quad') is not None and sample.get('hands') is not None:continue
+            missing.append((ts,entry,sample if near else None))
+        selected=sample_indices([row[1] for row in missing],
+                                len(missing) if mode==RECOVERY_MODES[1] else 10,
+                                (test['baseline_at'],test['candidate_at'],onset,onset+4.8))
+        for i in selected:
+            ts,entry,sample=missing[i]
             try:
                 frame=self.monitor.journal.read(entry)
-                quad=sample['quad'] if near else None
+                quad=sample['quad'] if sample is not None else None
                 if quad is None:
                     models=self.monitor.models
                     # Do not instantiate a second stone model for recovery.
-                    if getattr(models,'stone_model',None) is None:continue
+                    if getattr(models,'stone_model',None) is None or not budget.allow('geometry'):continue
                     _,quad=models.surface(frame)
                     quad=np.asarray(quad,np.float32)
                     from engines.purity.stone_geometry import box_iou
@@ -96,7 +106,7 @@ class ReactionJobs:
                     if quad.shape!=(4,2) or not np.isfinite(quad).all() or not cv2.isContourConvex(quad):continue
                     if box_iou(bounds(quad),bounds(test['source_quad']))<.65:continue
                 checks=self.monitor.baseline_hands
-                if checks is None:continue
+                if checks is None or not budget.allow('hand'):continue
                 future=checks.request(frame,quad,ts)
                 if future is None:continue
                 observation=future.result(timeout=10)
@@ -109,6 +119,7 @@ class ReactionJobs:
                 test.setdefault('recovered_observations',[]).append(ts)
             except Exception as exc:
                 test.setdefault('observation_recovery_errors',[]).append(dict(timestamp=ts,error=str(exc)))
+        test['observation_recovery_metrics']=budget.summary()
 
     def poll(self,cycle=None,wait=False):
         with self.lock:items=list(self.jobs.items())

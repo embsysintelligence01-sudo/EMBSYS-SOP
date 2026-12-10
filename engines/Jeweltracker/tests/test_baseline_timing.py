@@ -1,6 +1,7 @@
 """Keep actual pre-application evidence across slow detector/placement events."""
 
 import unittest
+from unittest.mock import Mock, patch
 import numpy as np
 from continuous_testing import ContinuousMonitor
 from acid_freshness import normalized
@@ -8,10 +9,37 @@ from test_continuous_testing import scene, QUAD
 from test_sop_revision import monitor_case, snap
 from test_sop_revision import contact
 from engines.purity.baseline_hands import BaselineHandChecks
+from engines.purity.image_fallbacks import capture_clear_stone
 from test_landmark_baseline import FakeHands, completed
 
 
 class BaselineTimingTests(unittest.TestCase):
+    def test_sustained_clearance_bootstraps_baseline_without_contact_or_departure(self):
+        with monitor_case() as (monitor, events):
+            monitor.enable_geometry_manager()
+            monitor.baseline_hands = Mock()
+            monitor.baseline_hands.reason.return_value = None
+            monitor.baseline_hands.request.side_effect = lambda frame, quad, ts: completed(
+                dict(status='NO_HAND_OBSERVED', mask=np.zeros((256,256),bool), timestamp=ts))
+            monitor._new_cycle(None,snap(100),100)
+            attempt=monitor.active
+            for timestamp in (100.2,100.4,100.6,100.8):
+                capture_clear_stone(monitor,attempt,scene(),QUAD,timestamp,())
+            self.assertAlmostEqual(100.6,attempt['baseline_at'])
+            self.assertEqual('SUSTAINED_HAND_CLEARANCE',attempt['baseline_source'])
+            self.assertEqual(attempt['baseline_at'],attempt['recovery_cursor'])
+            self.assertIsNone(attempt.get('post_rub_at'))
+            self.assertIsNone(attempt.get('post_rub_contact_at'))
+            self.assertEqual('UNCONFIRMED',attempt['rubbing_status'])
+            self.assertEqual('USABLE_COMPARISON',monitor._baseline_quality(attempt)['status'])
+            with patch.object(monitor.journal,'between',return_value=[]) as between:
+                monitor._search_recording(attempt,None,103.)
+                between.assert_any_call(attempt['baseline_at'],103.,fps=5)
+            monitor._contact(attempt,contact(101.))
+            self.assertIsNone(attempt['baseline_at'])
+            self.assertIsNone(attempt['recovery_cursor'])
+            self.assertNotIn('hand_clear_at',attempt)
+
     def test_unconfirmed_contact_captures_without_waiting_for_rub_verification(self):
         with monitor_case() as (monitor,events):
             monitor.enable_geometry_manager()

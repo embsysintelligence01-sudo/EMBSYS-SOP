@@ -5,6 +5,7 @@ single lazy IMAGE model never opens a camera or changes jewel tracking.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from collections import OrderedDict
 import threading
 import cv2
 import numpy as np
@@ -45,6 +46,7 @@ class BaselineHandChecks:
         self.last_reference_timestamp = -float('inf')
         self.cache_lock = threading.Lock()
         self.requests = {}
+        self.source_hands = OrderedDict()
 
     @staticmethod
     def _factory():
@@ -92,7 +94,13 @@ class BaselineHandChecks:
                 return dict(status="UNAVAILABLE", timestamp=timestamp, error=self.error)
             if self.model is None:
                 self.model = self.factory()
-            hands = self.model.detect(frame)
+            key=(timestamp,tuple(frame.shape))
+            hands = self.source_hands.get(key)
+            if hands is None:
+                hands = tuple(self.model.detect(frame))
+                self.source_hands[key]=hands
+                while len(self.source_hands)>96:
+                    self.source_hands.popitem(last=False)
             mask = obstruction_mask(hands, frame.shape, self.padding_ratio)
             result = dict(
                 status="OBSERVED" if hands else "NO_HAND_OBSERVED",

@@ -49,6 +49,10 @@ class Jewel:
     clip_ended: float | None = None
     packet_opening_observations: list = field(default_factory=list)
     packet_opening_at_placement: dict | None = None
+    trigger_state: dict = field(default_factory=dict)
+    pickup_observed_at: float | None = None
+    pickup_confirmed_at: float | None = None
+    pickup_evidence: dict = field(default_factory=dict)
 
 
 class PackingFlow:
@@ -66,6 +70,17 @@ class PackingFlow:
         self.strip_hits = 0
         self.sealed = False
         self.sealing_method = None
+        self.sealed_at = None
+        self.packet_classification = {}
+        self.packet_classifier_model = {}
+        self.classifier_hits = 0
+        self.classifier_since = self.classifier_last = None
+        self.classifier_confirmation = None
+        self.visibility_counts = {}
+        self.trigger_mode = 'Current Logic'
+        self.trigger_episodes = []
+        self.provisional_transfers = []
+        self.trigger_comparison = {}
         self.packet_number = dict(status="not_started", text=None, confidence=None, confirmed_at=None)
         self.closure_status = "not_checked"
         self.closure_confidence = None
@@ -140,7 +155,7 @@ class PackingFlow:
                pickup=None, identities_ready=True, packet_stationary=False,
                closure="model_missing", closure_confidence=None,
                packet_context_ok=None, strip_view_ok=True, reference_lost=False,
-               removal_ready=True):
+               removal_ready=True, packet_state=None):
         if self.sealed or t <= self.last_t:
             return
         gap = t - self.last_t
@@ -154,6 +169,37 @@ class PackingFlow:
         observation_gap = gap > 2.5 and math.isfinite(gap)
         if observation_gap:
             self._reset_strip_progress()
+        view = None
+        if packet_state is not None:
+            self.packet_classification = dict(packet_state, timestamp=t)
+            view = packet_state.get('status', 'unclear')
+            self.visibility_counts[view] = self.visibility_counts.get(view, 0)+1
+            self.closure_status = view
+            self.closure_confidence = packet_state.get('confidence')
+            full_frame_view = packet_state.get('input_scope') == 'full_frame'
+            context_ok = bool(context_ok or full_frame_view and view in ('strip_present', 'sealed'))
+            # Only a positive view classification can authorize strip checks.
+            # Mouth-open and strip-present predictions contradict strip absence.
+            strip_view_ok = bool((strip_view_ok or full_frame_view) and view in ('strip_present', 'sealed'))
+            if view == 'strip_present':
+                strip = 'present'
+            confident_sealed = (context_ok and view == 'sealed'
+                and packet_state.get('evidence_fresh', True)
+                and packet_state.get('confidence') is not None
+                and math.isfinite(packet_state['confidence'])
+                and packet_state['confidence'] >= packet_state.get('threshold', .25)
+                and (not hands_clear or strip != 'present'))
+            if confident_sealed:
+                if self.classifier_last is None or t-self.classifier_last > .8:
+                    self.classifier_hits, self.classifier_since = 0, t
+                self.classifier_hits += 1
+                self.classifier_last = t
+                self.recording_required = self.packet_started = True
+                if self.sealing_started_at is None:
+                    self.sealing_started_at = t
+            else:
+                self.classifier_hits = 0
+                self.classifier_since = self.classifier_last = None
         if pickup.active:
             self.recording_required = self.packet_started = True
             if pickup.ambiguous or pickup.jewel_id not in self.jewels:
@@ -201,9 +247,10 @@ class PackingFlow:
 
         # One-way strip workflow: first validated strip detection -> removal.
         # Packet detector dropouts never send an armed stage back to its start.
-        if not self.strip_removal_requested and context_ok and strip == "present":
+        if not self.strip_removal_requested and context_ok and strip == "present" and strip_view_ok:
             self.strip_removal_requested = True
-            self.sealing_started_at = t
+            if self.sealing_started_at is None:
+                self.sealing_started_at = t
             self.bed_verified_at = t if packet_ok and packet_stationary else None
             self.recording_required = self.packet_started = True
         if self.strip_removal_requested and not self.strip_removed:
@@ -248,14 +295,48 @@ class PackingFlow:
                 required_hits=5, clear_seconds=self.strip_clear_seconds, required_clear_seconds=1.,
                 uncertainty_paused=paused, observation_gap_reset=observation_gap,
                 observation_gap_seconds=gap if math.isfinite(gap) else None)
-        # The agreed process infers sealing from the verified strip-removal
-        # sequence. No separate closure classifier or additional wait is used.
+        # A sustained sealed classification is independent of hands/strip history.
+        # When hands are clear, a detected strip contradicts that classification.
         if self.strip_seen and self.strip_removal_requested and self.strip_removed:
             self.sealed = True
+            self.sealed_at = t
             self.sealing_method = "strip_removal_inferred"
             self.closure_status = "inferred_from_strip_removal"
+            self.closure_confidence = None
+        elif self.classifier_hits >= 5 and t-self.classifier_since >= 1.:
+            self.sealed = True
+            self.sealed_at = t
+            self.sealing_method = 'classifier_confirmed'
+            self.closure_status = 'classifier_confirmed'
+            self.classifier_confirmation = dict(self.packet_classification,
+                hits=self.classifier_hits, first_at=self.classifier_since,
+                confirmed_at=t, hands_clear=bool(hands_clear))
+        if packet_state is not None:
+            self.sealing_diagnostic.update(timestamp=t, packet_classification=dict(self.packet_classification),
+                absent_hits=self.strip_absent_hits, clear_seconds=self.strip_clear_seconds,
+                required_hits=5, required_clear_seconds=1.,
+                classifier_hits=self.classifier_hits, classifier_required_hits=5,
+                classifier_seconds=t-self.classifier_since if self.classifier_since is not None else 0.)
+            if not self.sealed and view not in ('sealed', 'strip_present'):
+                self.sealing_diagnostic['blocker'] = view
+            elif self.sealed:
+                self.sealing_diagnostic['blocker'] = self.closure_status
+            elif not self.strip_removal_requested:
+                self.sealing_diagnostic['blocker'] = 'checking_classifier'
+            if not self.sealed and view == 'sealed' and not packet_state.get('evidence_fresh', True):
+                self.sealing_diagnostic['blocker'] = 'classifier_display_held'
         if self.sealed:
-            self.message = "Sealed — inferred from strip removal. Result retained. Saving PDF and videos."+self.placement_warning
+            method = 'classifier confirmed' if self.sealing_method == 'classifier_confirmed' else 'inferred from strip removal'
+            self.message = f"Sealed — {method}. Result retained."+self.placement_warning
+        elif packet_state is not None and view != 'strip_present':
+            labels = dict(back_side='Packet backside visible; sealing not verified.',
+                strip_hidden='Strip area hidden; sealing not verified.',
+                mouth_open='Packet mouth open; sealing not verified.',
+                model_error='Packet classifier unavailable; sealing not verified.',
+                packet_missing='Packet not detected; sealing not verified.',
+                unclear='Packet view uncertain; sealing not verified.',
+                sealed=f'Checking sealed classification: {self.classifier_hits}/5 observations, 1.0 s required.')
+            self.message = labels.get(view, 'Sealing not verified.')+' Packet-number capture remains active; Finish / Save is available.'
         elif self.strip_removal_requested:
             labels = dict(packet_not_detected='Packet not detected. Keep the packet inside the bench ROI.',
                 hand_covering_strip_area='Waiting for hands to leave the packet area.',

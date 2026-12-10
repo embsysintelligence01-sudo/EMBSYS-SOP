@@ -138,7 +138,6 @@ class NonblockingReferenceTests(unittest.TestCase):
 
     def test_provisional_reference_never_becomes_a_verified_sop_pass(self):
         with monitor_case() as (m,events):
-            m.backup_config['enabled']=False
             record=dict(cycle_id='provisional',record_path=str(m.directory/'provisional.json'),
                 issues=[],jewel_id=1,reference_provisional=True,
                 prediction=dict(prediction='gold_22k',confidence=.9))

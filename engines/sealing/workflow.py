@@ -19,7 +19,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 import jewel_tracker_5 as original
 
 from .evidence import Recorder, export_session, ffmpeg_path, image_save, TIMEZONE
-from .strip_verification import PackingFlow, Observation, INSIDE, PICKED, AT_PACKET
+from .strip_verification import PackingFlow, Jewel, Observation, Pickup, INSIDE, PICKED, AT_PACKET
 from .packet_detection import PacketModels
 from .jewel_transfer import TrackingBridge, draw_gold, packet_overlap
 from .packet_region import PacketRegion
@@ -31,6 +31,8 @@ from .settings import tracker_camera, tracker_roi, tracker_source
 from .preview import DetectionPreview
 from .packet_ocr import PacketOCR
 from .packet_opening import PacketOpening
+from .packet_classification import PacketClassifier
+from .landmark_transfer import MODES, LandmarkTransfer, JewelSample, samples_from_tracker, grip, supports_gold
 
 ROOT = SEALING_DATA
 
@@ -41,8 +43,13 @@ class PacketWorker(QtCore.QThread):
     exported = QtCore.pyqtSignal(object)
     failed = QtCore.pyqtSignal(str)
 
-    def __init__(self, source, roi, parent=None, *, handoff=None, output_root=None, visualization=True, central_reports=False):
+    def __init__(self, source, roi, parent=None, *, handoff=None, output_root=None, visualization=True, central_reports=False,
+                 trigger_mode='Current Logic'):
         super().__init__(parent)
+        if trigger_mode not in MODES:
+            raise ValueError('Unknown packet trigger mode')
+        self.trigger_mode = trigger_mode
+        self.landmark_transfer = None
         self.source, self.roi_points = source, roi
         self.handoff = handoff
         self.output_root = Path(output_root) if output_root is not None else None
@@ -74,6 +81,9 @@ class PacketWorker(QtCore.QThread):
         self.identities_announced = False
         self.ocr = None
         self.sealed_state = None
+        self.packet_classifier = None
+        self.packet_number = dict(status='not_started', text=None, confidence=None, confirmed_at=None)
+        self.last_packet_state = {}
         self.packet_opening = PacketOpening(model_path('sealing.opening'))
 
     def _testing_snapshot(self):
@@ -94,15 +104,27 @@ class PacketWorker(QtCore.QThread):
         self.transfer = TransferFollower()
         self.packet_motion = PacketMotion()
         self.identities_announced = False
+        self.handoff_initialized = False
         self.gold_overlay.clear()
         self.live_overlay.clear()
         self.packet_opening.reset()
+        if self.ocr is not None:
+            self.ocr.close()
+            self.ocr = None
+        self.packet_number = dict(status='not_started', text=None, confidence=None, confirmed_at=None)
+        self.last_packet_state = {}
+        if self.landmark_transfer is not None:
+            self.landmark_transfer = LandmarkTransfer(self.trigger_mode)
+        if self.packet_classifier is not None:
+            self.packet_classifier.reset()
 
     def command(self, name, value=None):
         self.commands.put((name, value))
 
     def stop(self):
         self.running = False
+        if self.flow is None or not self.flow.sealed:
+            self.last_status = 'Stopped by operator; sealing not verified.'
 
     def _commands(self):
         while True:
@@ -135,10 +157,16 @@ class PacketWorker(QtCore.QThread):
         exe = None
         error = None
         try:
+            if self.trigger_mode not in MODES:
+                raise ValueError('Unknown packet trigger mode')
+            legacy_trigger = self.trigger_mode in ('Current Logic', 'Compare Only')
+            if self.trigger_mode != 'Current Logic':
+                self.landmark_transfer = LandmarkTransfer(self.trigger_mode)
             self.notice.emit("Loading packet models; retaining historical jewel IDs and uncertainty…" if self.handoff else
                              "Loading packet models and the SLIC jewel tracker…")
             exe = ffmpeg_path()
             models = PacketModels(asset_dir('packet'))
+            self.packet_classifier = PacketClassifier()
             previous = self.handoff['worker'] if self.handoff else None
             self.tracker = TrackingBridge(self.roi_points, previous=previous) if previous is not None else TrackingBridge(self.roi_points)
             # Separate ownership: purity retention must never prune live packet files.
@@ -146,6 +174,7 @@ class PacketWorker(QtCore.QThread):
             work = self.directory / ".working"
             work.mkdir(parents=True)
             recorder = Recorder(work)
+            recorder.recover_frames = not legacy_trigger
             if self.handoff:
                 # Record from the first packet frame even without any assignable ID.
                 recorder.enabled.set()
@@ -179,6 +208,7 @@ class PacketWorker(QtCore.QThread):
                         break
                     if last_camera_ts and time.time() - last_camera_ts > 2.5:
                         self.packet_opening.reset()
+                        self.packet_classifier.reset()
                         if self.flow and not stale_notified:
                             self.flow.invalidate_packet("Camera stream interrupted. Pickup and placement results retained; evidence needs review.")
                         if not stale_notified:
@@ -194,21 +224,23 @@ class PacketWorker(QtCore.QThread):
                 self.last_frame, self.last_t = frame, t
                 if time.time() - t > 1.5:
                     self.packet_opening.reset()
+                    self.packet_classifier.reset()
                     self._log_sealing_diagnostic(None, t, dict(timestamp=t, blocker='stale_camera_frame', frame_age_seconds=time.time()-t))
                     self.notice.emit("Camera image is stale. Waiting for a fresh frame.")
                     continue
+                self._read_packet_number(frame, t, work)
                 if self.flow and self.flow.sealed:
-                    self._read_packet_number(frame, t, work)
                     if recorder.error:
                         raise OSError(recorder.error)
                     continue
-                self.tracker.inactive_ids = ({jid for jid, j in self.flow.jewels.items() if j.started is not None}
+                self.tracker.inactive_ids = ({jid for jid, j in self.flow.jewels.items() if j.started is not None
+                                             and (legacy_trigger or j.trigger_state.get('pickup') == 'VERIFIED')}
                                              if self.flow else set())
-                self.tracker.taken_ids = ({jid for jid, j in self.flow.jewels.items() if j.started is not None}
-                                          if self.flow else set())
+                self.tracker.taken_ids = set(self.tracker.inactive_ids)
                 self.tracker.transfer_active = bool(self.flow and any(
                     j.started is not None and j.status != INSIDE for j in self.flow.jewels.values()))
                 self.tracker.frame_wh = (frame.shape[1], frame.shape[0])
+                self.tracker.landmark_trigger_mode = not legacy_trigger
                 self.tracker.ensure_roi()
                 roi_mask = np.zeros(frame.shape[:2], np.uint8)
                 cv2.fillPoly(roi_mask, [self.tracker.roi], 255)
@@ -218,7 +250,7 @@ class PacketWorker(QtCore.QThread):
                 # Current packet detection supplies the sealing inspection area.
                 packet_result = packet_pool.submit(models.inspect, frame, roi_mask)
                 detections = self.tracker.process(frame, t, capture=self.capture)
-                pickup = self.tracker.pickup_event(t)
+                pickup = self.tracker.pickup_event(t) if legacy_trigger else Pickup()
                 # Preserve the original recorder trigger and pre-roll even
                 # before hand-model validation assigns recording ownership.
                 if pickup.active:
@@ -227,16 +259,19 @@ class PacketWorker(QtCore.QThread):
                 # do not wait behind bag, strip, hand, or per-jewel verification.
                 self._publish_gold(frame, t)
                 bag, strip, clear, strip_mask, hand_mask = packet_result.result()
-                if hasattr(self.tracker, "bench_anchors"):
+                if legacy_trigger and hasattr(self.tracker, "bench_anchors"):
                     pickup = self.tracker.pickup_event(t, hand_mask=hand_mask)
                 if pickup.active:
                     recorder.enabled.set()
                 if recorder.error:
                     raise OSError(recorder.error)
                 self.packet_opening.update(frame, bag, t)
+                packet_state = self.packet_classifier.classify(frame, bag, timestamp=t)
+                self.last_packet_state = dict(packet_state, timestamp=t)
                 # Finish inference against the source timestamp, never a reused result.
                 if time.time() - t > 2.5:
                     self.packet_opening.reset()
+                    self.packet_classifier.reset()
                     if self.flow:
                         self.flow.invalidate_packet("Inference exceeded the observation age limit. Pickup and placement results retained; evidence needs review.")
                     self._log_sealing_diagnostic(frame, t, dict(timestamp=t,
@@ -244,11 +279,17 @@ class PacketWorker(QtCore.QThread):
                     self.notice.emit("Inference is too slow for reliable transfers at this camera resolution.")
                     self.live_overlay.clear()
                     continue
-                if self.tracker.mode == "LOCKED" and (self.flow is None or self.handoff and not self.handoff_initialized):
+                # Classification and OCR do not wait for jewel identity assignment.
+                if self.flow is None:
+                    self.flow = PackingFlow([])
+                    self.flow.central_report_publication = self.central_reports
+                    self.flow.unassigned_identity = True
+                if self.tracker.mode == "LOCKED" and not self.handoff_initialized:
                     self.capture = False
-                    if self.flow is None:
-                        self.flow = PackingFlow([tr.id for tr in self.tracker.tracks])
-                        self.flow.central_report_publication = self.central_reports
+                    for tr in self.tracker.tracks:
+                        self.flow.jewels.setdefault(tr.id, Jewel(tr.id))
+                    if not self.handoff:
+                        self.flow.unassigned_identity = not bool(self.tracker.tracks)
                     if self.handoff:
                         self.flow.testing_session = self._testing_snapshot()
                         self.flow.identity_statuses = {j.get('id'): j.get('identity_status', 'UNCERTAIN')
@@ -273,42 +314,50 @@ class PacketWorker(QtCore.QThread):
                 packet_ok, packet_changed = packet_region.update(bag.mask if bag is not None else None, t, clear)
                 if packet_changed and self.flow:
                     self.flow.pause_packet()
-                self.latest_observations = self._transfer_observations(frame, t, bag, hand_mask, pickup)
+                self.latest_observations = (self._transfer_observations(frame, t, bag, hand_mask, pickup)
+                                            if legacy_trigger else {})
                 before = {jid: j.status for jid, j in self.flow.jewels.items()} if self.flow else {}
                 if self.flow:
+                    if self.landmark_transfer is not None:
+                        self._observe_landmark_transfer(frame, t, bag, models, recorder, work)
+                    self.flow.packet_number = dict(self.packet_number)
+                    self.flow.packet_classifier_model = dict(self.packet_classifier.info)
                     self.flow.update(t, self.latest_observations, packet_ok=packet_ok,
                                      hands_clear=clear, strip=strip,
                                      identities_ready=self.tracker.id_model.ready, pickup=pickup,
                                      packet_stationary=packet_region.stationary,
                                      packet_context_ok=bag is not None,
                                      strip_view_ok=bag is not None,
-                                     removal_ready=packet_ok and packet_region.stationary)
+                                     removal_ready=packet_ok and packet_region.stationary,
+                                     packet_state=packet_state)
+                    if self.landmark_transfer is not None and not legacy_trigger:
+                        self.landmark_transfer.recover_pickup_frames(recorder, work, image_save)
+                        self.landmark_transfer.apply(self.flow)
                     diagnostic = dict(self.flow.sealing_diagnostic)
                     if diagnostic:
                         details = getattr(models, 'last_diagnostic', {})
                         if isinstance(details, dict):
                             diagnostic['model'] = details
                         diagnostic['reference_required'] = False
-                        diagnostic['sealing_check'] = 'current_settled_packet_landmark_hands_clear_strip_absent'
+                        diagnostic['sealing_check'] = 'five_class_closure_or_visible_hands_clear_strip_removal'
                         self._log_sealing_diagnostic(frame, t, diagnostic)
                     self.packet_opening.record(self.flow, t)
-                    if self.flow.strip_removal_requested:
+                    # Record sealing candidates independently of jewel placement.
+                    if self.flow.sealing_started_at is not None:
                         recorder.enabled.set()
-                        if self.ocr is None:
-                            self.ocr = PacketOCR(ROOT)
-                            self.ocr.prepare()
                         self.sealing_start = self.flow.sealing_started_at
                     for jid, j in self.flow.jewels.items():
-                        if j.started == t:
+                        if legacy_trigger and j.started == t:
                             image_save(work / f"J{jid}_pickup.jpg", self._draw(frame, bag, strip_mask, hand_mask))
                         if j.status != before.get(jid):
-                            if j.status == PICKED:
+                            if j.status == PICKED and legacy_trigger:
                                 image_save(work / f"J{jid}_pickup.jpg", self._draw(frame, bag, strip_mask, hand_mask))
                             elif j.status == AT_PACKET:
                                 image_save(work / f"J{jid}_entry.jpg", self._draw(frame, bag, strip_mask, hand_mask))
                             elif j.status == INSIDE:
                                 self.packet_opening.save_placement_frame(frame, j, t, work)
-                                image_save(work / f"J{jid}_entry.jpg", self._draw(frame, bag, strip_mask, hand_mask))
+                                if legacy_trigger:
+                                    image_save(work / f"J{jid}_entry.jpg", self._draw(frame, bag, strip_mask, hand_mask))
                                 image_save(work / f"J{jid}_after.jpg", self._draw(frame, bag, strip_mask, hand_mask))
                     if self.flow.all_packed:
                         self.first_all_packed = self.first_all_packed or t
@@ -325,9 +374,12 @@ class PacketWorker(QtCore.QThread):
                         for jewel in self.flow.jewels.values():
                             if jewel.clip_ended is None:
                                 jewel.clip_ended = t
-                        self.flow.packet_number.update(status="pending")
-                        self.flow.message = "Packet sealed. Rotate the packet to show its number for OCR."+self.flow.placement_warning
-                        self.last_status = "Packet sealed; packet-number capture pending."+self.flow.placement_warning
+                        if self.flow.packet_number.get('status') != 'confirmed':
+                            self.flow.message = "Packet sealed. Show its number for OCR or Finish / Save."+self.flow.placement_warning
+                            self.last_status = "Packet sealed; packet-number capture pending."+self.flow.placement_warning
+                        else:
+                            self.last_status = 'Packet sealed; packet number confirmed.'+self.flow.placement_warning
+                            self.running = False
                         self.gold_overlay.clear()
                         self.live_overlay.clear()
                     # Refresh labels after this frame's pickup/inside decision,
@@ -342,9 +394,13 @@ class PacketWorker(QtCore.QThread):
                     phase=self.flow.message if self.flow else f"Auto assigning jewels: {self.tracker.arm_count} detected ({self.tracker.stable:.0%}). Keep all jewels separated in the ROI.",
                     packet=packet_ok, packet_source=self.packet_motion.source, strip=strip, clear=clear,
                     packet_opening=dict(self.packet_opening.current),
+                    trigger_mode=self.trigger_mode,
+                    landmark_transfer=dict(self.landmark_transfer.preview) if self.landmark_transfer is not None else {},
                     sealing_diagnostic=dict(self.flow.sealing_diagnostic) if self.flow else {},
                     packet_stationary=packet_region.stationary, packet_hand_scope=bag is not None, closure=self.flow.closure_status if self.flow else "pending_strip_removal",
-                    closure_message="Sealing is inferred after verified strip removal; adhesive closure is not directly measured.", strip_enabled=bool(self.flow),
+                    closure_message="Sealing uses sustained sealed classification (hands allowed), or visible strip removal with hands clear. Hidden/backside views never prove strip absence.", strip_enabled=bool(self.flow),
+                    packet_classification=dict(self.flow.packet_classification) if self.flow else packet_state,
+                    packet_number=dict(self.packet_number),
                     strip_removed=bool(self.flow and self.flow.strip_removed),
                     strip_armed=bool(self.flow and self.flow.strip_removal_requested),
                     seal_context=False,
@@ -352,7 +408,7 @@ class PacketWorker(QtCore.QThread):
                     ocr_preparation=self.ocr.preparation_status if self.ocr is not None else 'not_started',
                     jewels=[dict(id=tr.id, thumb=getattr(tr, "thumb", None),
                                  status=self.flow.jewels[tr.id].status, note=self.flow.jewels[tr.id].note)
-                            for tr in self.tracker.tracks] if self.flow else [],
+                            for tr in self.tracker.tracks if tr.id in self.flow.jewels] if self.flow else [],
                     can_draw=not self.flow or not self.flow.packet_started,
                     directory=str(self.directory))
                 self.state.emit(state)
@@ -387,8 +443,20 @@ class PacketWorker(QtCore.QThread):
                 except Exception as exc:
                     error = str(exc)
                     self.failed.emit(error)
+                if self.flow is None:
+                    self.flow = PackingFlow([])
+                    self.flow.packet_number = dict(self.packet_number)
+                    self.flow.packet_classification = dict(self.last_packet_state)
+                    self.flow.packet_classifier_model = dict(self.packet_classifier.info) if self.packet_classifier else {}
+                    self.flow.unassigned_identity = True
                 if self.flow:
                     try:
+                        if self.landmark_transfer is not None:
+                            if not legacy_trigger:
+                                self.landmark_transfer.recover_pickup_frames(recorder, work, image_save)
+                                self.landmark_transfer.finish(self.last_t or time.time())
+                                self.landmark_transfer.apply(self.flow)
+                            self.flow.trigger_mode = self.trigger_mode
                         if self.handoff and self.handoff.get('testing_ready') is not None:
                             self.notice.emit("Packing saved; waiting for background jewel results before exporting the combined report…")
                             self.handoff['testing_ready'].wait()
@@ -433,22 +501,105 @@ class PacketWorker(QtCore.QThread):
         with (self.directory / 'sealing_diagnostics.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(record)+'\n')
 
+    def _observe_landmark_transfer(self, frame, t, bag, models, recorder, work):
+        observations = getattr(models, 'last_hand_observations', ())
+        if (not isinstance(observations, (tuple, list))
+                or getattr(models, 'last_hand_frame_id', None) != id(frame)):
+            observations = ()  # Missing/stale landmarks are uncertainty, not release.
+        detections = getattr(self.tracker, 'raw_detections', ())
+        gold_fresh = (isinstance(detections, (tuple, list))
+                      and abs(getattr(self.tracker, 'raw_timestamp', -1e9)-t) <= .0001)
+        if not gold_fresh:
+            detections = ()
+        cache, remaining = {}, [1]  # At most one existing-gallery recovery query/frame.
+        gallery_errors = []
+        def recover(detection):
+            key = id(detection)
+            if key in cache:
+                return cache[key]
+            result = getattr(detection, 'idres', None)
+            if result is not None:
+                jid, confidence = result
+                answer = jid if confidence >= original.ID_MIN_PROB else None
+            elif remaining[0] and getattr(self.tracker.id_model, 'ready', False):
+                remaining[0] -= 1
+                try:
+                    verdict, jid, confidence, _ = self.tracker.id_model.decide(original.crop_box(frame, detection.box))
+                    answer = jid if verdict == 'jewel' and confidence >= original.ID_MIN_PROB else None
+                except Exception as exc:
+                    answer = None
+                    gallery_errors.append(str(exc))
+            else:
+                answer = None
+            cache[key] = answer
+            return answer
+        samples = samples_from_tracker(self.tracker, t)
+        for hand in observations:
+            measurement = grip(hand)
+            if measurement is None or not measurement['closed']:
+                continue
+            for detection in detections:
+                if not supports_gold(measurement, detection):
+                    continue
+                if any(s.visible and supports_gold(measurement, s) for s in samples):
+                    continue
+                jid = recover(detection)
+                existing = next((s for s in samples if s.id == jid), None)
+                fresh = JewelSample(jid if existing is not None else -1, tuple(map(float, detection.c)),
+                    tuple(map(float, detection.box)), detection.mask, tuple(detection.origin), True, existing is not None)
+                if existing is not None:
+                    samples.remove(existing)
+                samples.append(fresh)  # -1 is temporary evidence, never a permanent jewel ID.
+        preview = self.landmark_transfer.update(t, frame, observations,
+            samples, detections, bag, self.tracker.roi, recover, gold_observation_valid=gold_fresh)
+        if not self.landmark_transfer.shadow and self.landmark_transfer.episodes:
+            recorder.enabled.set()  # Provisional recording precedes pickup confirmation.
+            self.flow.recording_required = self.flow.packet_started = True
+        self.flow.trigger_mode = self.trigger_mode
+        if self.landmark_transfer.shadow:
+            self.flow.trigger_comparison = dict(active_logic='Current Logic',
+                shadow_logic='Enhanced Landmark Transfer Logic', episodes=preview.get('episodes', []))
+        # Compact shadow/event audit. Never mutates active Current Logic outcomes.
+        summary = [dict(event_id=e.event_id, jewel_id=e.jewel_id, hand_id=e.hand_id,
+                        pickup=e.pickup, transfer=e.transfer, entry=e.entry,
+                        release=e.release, placement=e.placement) for e in self.landmark_transfer.episodes]
+        record = dict(timestamp=t, mode=self.trigger_mode, roles=preview.get('roles'), episodes=summary,
+            events=[dict(kind=e['kind'], event_id=e['episode']['event_id']) for e in self.landmark_transfer.events],
+            current_logic_before_update={str(jid): j.status for jid, j in self.flow.jewels.items()},
+            shared_hands=len(observations), additional_hand_model_passes=0, gallery_queries=1-remaining[0])
+        if gallery_errors:
+            record['gallery_errors'] = gallery_errors
+        with (self.directory/'transfer_diagnostics.jsonl').open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(record)+'\n')
+
     def _read_packet_number(self, frame, t, work):
         if self.ocr is None:
             self.ocr = PacketOCR(ROOT)
-        result, accepted = self.ocr.update(frame, self.roi_points, t)
-        self.flow.packet_number = dict(result)
-        self.flow.message = result['message']+self.flow.placement_warning
-        self.last_status = ("Packet sealed; packet number confirmed." if result['status'] == 'confirmed'
-                            else "Packet sealed; packet-number capture incomplete.")+self.flow.placement_warning
+            self.ocr.prepare()
+        previous = self.flow.packet_number if self.flow else self.packet_number
+        if previous.get('status') == 'confirmed':
+            result, accepted = previous, None
+        else:
+            result, accepted = self.ocr.update(frame, self.roi_points, t)
+        self.packet_number = dict(result)
         if accepted is not None:
             image_save(work / "packet_number_crop.jpg", accepted['crop'])
             image_save(work / "packet_number_scene.jpg", accepted['scene'])
-            self.flow.packet_number.update(crop="packet_number_crop.jpg", scene="packet_number_scene.jpg")
-            self.running = False
-        self.notice.emit(self.flow.message)
+            self.packet_number.update(crop="packet_number_crop.jpg", scene="packet_number_scene.jpg")
+        if self.flow:
+            self.flow.packet_number = dict(self.packet_number)
+        if self.flow and self.flow.sealed:
+            self.flow.message = result['message']+self.flow.placement_warning
+            self.last_status = ("Packet sealed; packet number confirmed." if result['status'] == 'confirmed'
+                                else "Packet sealed; packet-number capture incomplete.")+self.flow.placement_warning
+            if result['status'] == 'confirmed':
+                self.running = False
+            self.notice.emit(self.flow.message)
+        elif result['status'] == 'confirmed':
+            self.last_status = 'Packet number captured; sealing not verified.'
         if self.sealed_state:
             state = dict(self.sealed_state, phase=self.flow.message,
+                         packet_number=dict(self.flow.packet_number),
                          ocr_preparation=self.ocr.preparation_status)
             self.state.emit(state)
 
@@ -477,12 +628,23 @@ class PacketWorker(QtCore.QThread):
                 cv2.putText(image, 'Packet ROI - '+self.packet_motion.source, (12, 52), cv2.FONT_HERSHEY_SIMPLEX, .65, color, 2)
             if key == 'bag' and not motion:
                 self.packet_opening.draw(image)
+            if key == 'bag' and self.landmark_transfer is not None:
+                from .hand_tracking import draw_hand
+                from types import SimpleNamespace
+                preview = self.landmark_transfer.preview
+                if preview.get('timestamp') == t:
+                    for hand in preview.get('hands', []):
+                        points = np.asarray(hand['points'])
+                        draw_hand(image, SimpleNamespace(points=points), thickness=2)
+                        label = f"H{hand['hand_id']} {hand['role']} {hand['grip']}"
+                        cv2.putText(image, label, tuple(np.rint(points[0]).astype(int)),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .55, (0, 230, 230), 2)
             self.live_overlay.publish(image, t, key=key, hold_empty=True)
 
     def _transfer_observations(self, frame, t, bag, hand_mask, pickup):
         transfer_bag = self.packet_motion.update(frame, bag, t)
         observations = self._observations(frame, t, transfer_bag)
-        if not self.flow:
+        if not self.flow or not self.flow.jewels:
             return observations
         raw_gold = (getattr(self.tracker, "raw_detections", [])
                     if abs(getattr(self.tracker, "raw_timestamp", t)-t) < .0001 else [])
@@ -561,6 +723,8 @@ class PacketWorker(QtCore.QThread):
             margin = max(12, round(max(x2 - x1, y2 - y1) * .04))
             expanded = cv2.dilate(bag.mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * margin + 1, 2 * margin + 1)))
         for tr in self.tracker.tracks:
+            if tr.id not in self.flow.jewels:
+                continue
             if tr.id in getattr(self.tracker, "uncertain_ids", set()):
                 continue
             if self.flow.jewels[tr.id].status == INSIDE:
@@ -646,6 +810,12 @@ class MainWindow(QtWidgets.QWidget):
         top.addWidget(self.connect_button)
         top.addWidget(self.finish_button)
         top.addWidget(self.reset_button)
+        self.trigger_selector = QtWidgets.QComboBox()
+        self.trigger_selector.addItems(MODES)
+        self.trigger_selector.setCurrentText('Current Logic')
+        self.trigger_selector.setToolTip('Developer trigger mode. Locked during acquisition and evidence export. Compare Only keeps Current Logic authoritative.')
+        top.addWidget(QtWidgets.QLabel('Developer trigger:'))
+        top.addWidget(self.trigger_selector)
         self.video = original.VideoLabel()
         self.video.setMinimumSize(640, 360)
         self.video.clicked.connect(self.click_video)
@@ -655,13 +825,16 @@ class MainWindow(QtWidgets.QWidget):
         self.roi_button.clicked.connect(lambda: self.begin_draw("roi"))
         self.folder_button = QtWidgets.QPushButton("Open saved PDFs / videos")
         self.folder_button.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(self.output_directory))))
-        self.phase = QtWidgets.QLabel("Camera starts automatically. Lay all jewels separately in the ROI; J1, J2… assign when stable.")
+        self.phase = QtWidgets.QLabel(("Camera starts automatically. " if auto_connect else
+            "Choose the camera, ROI and developer trigger, then Connect. ")+"Lay all jewels separately in the ROI; J1, J2… assign when stable.")
         self.phase.setWordWrap(True)
         self.phase.setStyleSheet("font-weight:bold;font-size:16px;color:#075985;padding:8px")
         self.checks = QtWidgets.QLabel("Gold: INT8 | SLIC identities | Jewel Tracker ROI loaded" if self.roi else "Gold: INT8 | SLIC identities | Draw bench ROI")
         self.checks.setWordWrap(True)
         self.instruction = QtWidgets.QLabel("Pickup fixes the jewel ID and starts recording. Hand contact with the packet records an interaction only. Inferred transfer requires a continuous pickup-hand approach from outside across the packet boundary in two observations, or pickup-owned moving gold arriving from outside. The physical opening and hidden contents are not verified. Packet movement and brief detection gaps retain progress. The next pickup switches recording without failing the previous transfer. After all placements: put the packet on the test bed with its strip visible. Once verified, remove the strip. Keep the packet detected and hands clear while strip absence is checked. Confirmed strip removal completes sealing and stays retained. Then rotate the packet to show its number inside the bench ROI. Three matching OCR reads complete the session and save the PDF/videos.")
         self.instruction.setWordWrap(True)
+        self.current_trigger_instruction = self.instruction.text()
+        self.trigger_selector.currentTextChanged.connect(self.show_trigger_instruction)
         self.notice = QtWidgets.QLabel("")
         self.notice.setWordWrap(True)
         self.notice.setStyleSheet("color:#9a3412;padding:6px")
@@ -695,6 +868,17 @@ class MainWindow(QtWidgets.QWidget):
         self.preview_timer.start(original.PREVIEW_INTERVAL_MS)
         if auto_connect:
             QtCore.QTimer.singleShot(0, self.connect_camera)
+
+    def show_trigger_instruction(self, mode):
+        if mode == 'Current Logic':
+            self.instruction.setText(self.current_trigger_instruction)
+        elif mode == 'Compare Only':
+            self.instruction.setText('Current Logic remains authoritative. Enhanced landmark pickup and transfer run as shadow observations using the same hand pass. Compare their independent states in transfer diagnostics and the PDF; shadow results do not confirm pickup or placement.')
+        else:
+            self.instruction.setText('A grip starts provisional recording with pre-roll. Pickup needs jewel departure and same-hand movement. The carrier hand remains separate from the packet-supporting hand. Pickup, transfer, boundary entry, release and placement have independent states. Missing observations remain unverified. '+
+                ('Purity-style Trigger verifies pickup and records transfer evidence; enhanced insertion inference is disabled. ' if mode == 'Purity-style Trigger' else
+                 'Placement inference additionally requires carried-gold approach, boundary entry, grip release and actual hand withdrawal. ')+
+                'The next jewel can start before the previous placement is verified. Strip checks, packet-number capture and Finish / Save remain independent.')
 
     def use_tracker_roi(self):
         if self.regions_locked:
@@ -748,6 +932,7 @@ class MainWindow(QtWidgets.QWidget):
         previous = self.worker
         self.worker = (PacketWorker(source, self.roi, self, handoff=self.handoff) if self.handoff else
                        PacketWorker(source, self.roi, self))
+        self.worker.trigger_mode = self.trigger_selector.currentText()
         if previous is not None and hasattr(previous, "deleteLater"):
             previous.deleteLater()
         self.worker.state.connect(self.show_state)
@@ -756,6 +941,7 @@ class MainWindow(QtWidgets.QWidget):
         self.worker.exported.connect(self.show_export)
         self.worker.finished.connect(self.worker_finished)
         self.worker.start()
+        self.trigger_selector.setEnabled(False)
         self.connect_button.setEnabled(False)
         self.source.setEnabled(False)
         self.finish_button.setEnabled(True)
@@ -863,7 +1049,29 @@ class MainWindow(QtWidgets.QWidget):
                  state["strip"] if state["strip_enabled"] else "waiting for assignment")
         stationary = "test-bed baseline retained" if state.get("strip_armed") and not state["packet_stationary"] else str(state["packet_stationary"])
         hand_status = ('clear' if state['clear'] else 'present') if state.get('packet_hand_scope', True) else 'unverified'
-        self.checks.setText(f"Gold: INT8 | Packet: {'verified' if state['packet'] else 'motion tracking' if state.get('packet_source') == 'motion' else 'saved body context' if state.get('seal_context') else 'visibility pending'} | Strip: {strip} | Packet hands: {hand_status} | Stationary: {stationary} | Sealing: {'sealed (inferred)' if state['closure'] == 'inferred_from_strip_removal' else 'waiting for strip removal'} | SLIC IDs: {'ready' if state['identities'] else 'preparing'}")
+        sealing = {'inferred_from_strip_removal': 'sealed (strip removal)',
+                   'classifier_confirmed': 'sealed (classifier)'}.get(state['closure'], 'not verified')
+        self.checks.setText(f"Gold: INT8 | Packet: {'verified' if state['packet'] else 'motion tracking' if state.get('packet_source') == 'motion' else 'visibility pending'} | Strip: {strip} | Packet hands: {hand_status} | Stationary: {stationary} | Sealing: {sealing} | SLIC IDs: {'ready' if state['identities'] else 'preparing'}")
+        classification = state.get('packet_classification', {})
+        number = state.get('packet_number', {})
+        raw_score = classification.get('confidence')
+        display_score = classification.get('display_confidence')
+        raw_view = classification.get('status', 'unavailable').replace('_', ' ')
+        if raw_score is not None:
+            raw_view += f' {raw_score:.0%}'
+        display_view = classification.get('display_status', 'pending').replace('_', ' ')
+        if display_score is not None:
+            display_view += f' {display_score:.0%}'
+        display_view += ' (held)' if classification.get('display_held') else ' (fresh)'
+        self.checks.setText(self.checks.text()+' | Current view: '+raw_view+' | Smoothed view: '+display_view
+                           +' | Packet number: '+str(number.get('text') or 'not captured')+' ('+number.get('status', 'pending')+')')
+        transfer = state.get('landmark_transfer', {})
+        if transfer:
+            episodes = transfer.get('episodes', [])
+            if episodes:
+                latest = episodes[-1]
+                phases = ' / '.join(latest.get(key, 'PENDING') for key in ('pickup', 'transfer', 'entry', 'release', 'placement'))
+                self.checks.setText(self.checks.text()+' | '+state.get('trigger_mode', '')+': '+phases)
         if state.get('identity_status') in ('UNASSIGNED', 'UNCERTAIN'):
             self.checks.setText(self.checks.text() + ' | Identity: ' + state['identity_status'] + ' — surveillance recording retained')
         self.checks.setToolTip(state["closure_message"])
@@ -956,6 +1164,7 @@ class MainWindow(QtWidgets.QWidget):
                     self.table.setItem(row, column, cell)
 
     def worker_finished(self):
+        self.trigger_selector.setEnabled(True)
         self.connect_button.setEnabled(not self.handoff or (self.worker is not None and self.worker.flow is None))
         self.connect_button.setText("New session / Connect")
         self.source.setEnabled(not self.handoff)

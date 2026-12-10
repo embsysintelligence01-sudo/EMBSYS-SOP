@@ -49,7 +49,7 @@ def recording_photo(r, by_id):
     jid=r.get('jewel_id')
     if jid is None and r.get('recording_assignment')=='PROVISIONAL':
         jid=r.get('recording_candidate_id')
-    return by_id.get(jid,{}).get('image') or r.get('recording_jewel_image')
+    return by_id.get(jid,{}).get('image') or r.get('recording_jewel_image') or r.get('pickup_image')
 
 
 def jewel_summary_groups(tests):
@@ -311,7 +311,11 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         jid=recording_label(r)
         header(jid+' | Rubbing and Acid Evidence','Start: '+when(r.get('started'))+' | End: '+when(r.get('finished'))+' IST | '+audit_outcome(r))
         picture(recording_photo(r,by_id),28,118,65,66,'No original image')
-        text(105,133,'CANDIDATE JEWELLERY / UNCONFIRMED ID' if r.get('recording_assignment')=='PROVISIONAL' else 'ORIGINAL JEWELLERY / CYCLE',8)
+        photo_caption=('GRIP-TRIGGER IMAGE / SEGMENTATION UNAVAILABLE'
+                       if r.get('recording_jewel_image_source')=='GRIP_TRIGGER_FALLBACK' else
+                       'CANDIDATE JEWELLERY / UNCONFIRMED ID' if r.get('recording_assignment')=='PROVISIONAL' else
+                       'ORIGINAL JEWELLERY / CYCLE')
+        text(105,133,photo_caption,8)
         text(105,151,jid+' | '+str(r.get('cycle_id','legacy record')),10,INK,True)
         if r.get('prediction'):
             text(105,169,'Acid model: '+prediction_text(r['prediction']),11,TEAL,True)
@@ -327,7 +331,9 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         panel(28,196,264,235,'01 / Rubbing contact',r.get('rub_image'),contact_caption,
               status='VERIFIED' if verified_contact else 'UNVERIFIED',verified=verified_contact)
         verified_mask=r.get('mask_evidence_status')=='VERIFIED'
-        panel(304,196,264,235,'02 / New rubbed-mark detection',r.get('mask_image') or r.get('candidate_mask_image'),mask_caption,
+        if not r.get('mask_image') and r.get('clear_stone_image'):
+            mask_caption=when(r.get('clear_stone_timestamp'))+' | Stone after hand clearance. Rub mark not confirmed.'
+        panel(304,196,264,235,'02 / New rubbed-mark detection',r.get('mask_image') or r.get('clear_stone_image') or r.get('candidate_mask_image'),mask_caption,
               status='VERIFIED' if verified_mask else 'NOT VERIFIED',verified=verified_mask)
         mask_caption+=' | '+str(r.get('rub_evidence_source',r.get('evidence_source','LIVE / RECORDED MODEL')))
         acid_caption=when(r.get('acid_placement_timestamp',r.get('acid_onset')))+' | '+(target or 'Fresh application not established')

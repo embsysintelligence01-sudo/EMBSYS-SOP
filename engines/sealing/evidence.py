@@ -40,7 +40,7 @@ def image_save(path, frame):
 
 class Recorder:
     """Bounded camera queue and four-second pickup pre-roll, independent of inference."""
-    def __init__(self, work):
+    def __init__(self, work, *, recover_frames=False):
         self.path = work / "session_raw.avi"
         self.queue = Queue(maxsize=35)
         self.enabled = threading.Event()
@@ -50,6 +50,9 @@ class Recorder:
         self.error = ""
         self.last_offered = -1e20
         self.closed = False
+        self.recover_frames = recover_frames
+        self.frame_history = deque(maxlen=45)
+        self.frame_lock = threading.Lock()
         self.thread = threading.Thread(target=self._run, name="packet-evidence", daemon=True)
         self.thread.start()
 
@@ -74,6 +77,16 @@ class Recorder:
         if self.error:
             raise OSError(self.error)
 
+    def frame_at(self, t, tolerance=.18):
+        """Return an actual camera observation, never a duplicated video fill slot."""
+        with self.frame_lock:
+            if not self.frame_history:
+                return None
+            timestamp, frame = min(self.frame_history, key=lambda item: abs(item[0]-t))
+            if abs(timestamp-t) > tolerance:
+                return None
+            return timestamp, frame.copy()
+
     def _run(self):
         writer, buffer, previous = None, deque(), None
         count, last_t = 0, None
@@ -87,6 +100,11 @@ class Recorder:
                 scale = min(1., 960 / width)
                 size = (max(2, int(width * scale) // 2 * 2), max(2, int(height * scale) // 2 * 2))
                 small = cv2.resize(frame, size)
+                if self.recover_frames:
+                    with self.frame_lock:
+                        self.frame_history.append((t, small))
+                        while self.frame_history and self.frame_history[0][0] < t-4:
+                            self.frame_history.popleft()
                 if writer is None:
                     buffer.append((t, small))
                     while buffer and buffer[0][0] < t - 4:
@@ -181,6 +199,15 @@ def export_session(directory, work, recorder, flow, finish_t, status, exe, seali
                   packet_stationary=flow.packet_stationary, initial_strip_verified=flow.strip_seen,
                   bed_verified_at=flow.bed_verified_at, strip_removed=flow.strip_removed,
                   strip_removed_at=flow.strip_removed_at)
+    result['packet_classification'] = dict(flow.packet_classification)
+    result['packet_classifier_model'] = dict(flow.packet_classifier_model)
+    result['classifier_confirmation'] = flow.classifier_confirmation
+    result['packet_visibility_observations'] = dict(flow.visibility_counts)
+    result['trigger_mode'] = flow.trigger_mode
+    result['trigger_episodes'] = list(flow.trigger_episodes)
+    result['provisional_transfers'] = list(flow.provisional_transfers)
+    result['trigger_comparison'] = dict(flow.trigger_comparison)
+    result['transfer_diagnostics'] = 'transfer_diagnostics.jsonl' if (directory/'transfer_diagnostics.jsonl').is_file() else None
     result['sealing_diagnostics'] = dict(last=dict(flow.sealing_diagnostic), blocker_counts=dict(flow.sealing_blocker_counts),
         hand_warning=dict(flow.sealing_hand_warning),
         observations='sealing_diagnostics.jsonl' if (directory/'sealing_diagnostics.jsonl').is_file() else None,
@@ -192,7 +219,7 @@ def export_session(directory, work, recorder, flow, finish_t, status, exe, seali
     result['packet_number'] = dict(flow.packet_number)
     result['packet_opening_model'] = dict(flow.packet_opening_model)
     result.update(sealing_started_at=sealing_start,
-                  sealing_ended_at=flow.strip_removed_at if flow.strip_removed else None)
+                  sealing_ended_at=flow.sealed_at if flow.sealed_at is not None else flow.strip_removed_at if flow.strip_removed else None)
     if (work / 'sealed.jpg').is_file():
         shutil.copy2(work / 'sealed.jpg', directory / 'sealed_packet.jpg')
         result['sealed_packet_image'] = 'sealed_packet.jpg'
@@ -203,7 +230,7 @@ def export_session(directory, work, recorder, flow, finish_t, status, exe, seali
     review_reasons = [recorder.error] if recorder.error else []
     placement_review = []
     keep_raw = bool(recorder.error or result['unassigned_identity'] or
-        any(status != 'ASSIGNED' for status in result['identity_statuses'].values()))
+        result['provisional_transfers'] or any(status != 'ASSIGNED' for status in result['identity_statuses'].values()))
     for jid, j in flow.jewels.items():
         starts = [v for v in [j.started, *(a.get("start") for a in j.attempts)] if v is not None]
         start = min(starts) - 1 if starts else None
@@ -224,12 +251,20 @@ def export_session(directory, work, recorder, flow, finish_t, status, exe, seali
             placement_review.append(issue)
             issues.append(issue)
             keep_raw = True
+        if j.trigger_state and j.pickup_evidence.get('status') != 'observed':
+            issues.append('Actual pickup onset was not recovered from pre-roll; no pickup image substituted.')
+            keep_raw = True
         record = dict(id=jid, status=j.status, note=j.note, start=j.started, entry=j.entry,
                       interaction_at=j.interaction_at,
                       end=j.ended, clip_end=j.clip_ended, attempts=j.attempts, pdf=summary.name,
                       placement_method=j.placement_method, evidence_status="review_required" if issues else "recorded",
                       placement_evidence=dict(j.placement_evidence),
+                      trigger_state=dict(j.trigger_state), pickup_observed_at=j.pickup_observed_at,
+                      pickup_confirmed_at=j.pickup_confirmed_at, pickup_evidence=dict(j.pickup_evidence),
                       evidence_issues=issues)
+        onset = j.pickup_evidence.get('frame')
+        if onset and (work/onset).is_file():
+            shutil.copy2(work/onset, directory/onset)
         record['identity_status'] = result['identity_statuses'].get(jid, 'ASSIGNED')
         record['packet_evidence_status'] = ('REVIEW_REQUIRED' if issues or record['identity_status'] != 'ASSIGNED' else
             'VERIFIED' if j.status == INSIDE else 'INCOMPLETE')
@@ -251,8 +286,29 @@ def export_session(directory, work, recorder, flow, finish_t, status, exe, seali
                 result["exports"].append(record)
                 keep_raw |= not record["budget_met"]
         result["jewels"].append(record)
-    if review_reasons or flow.sealing_method != "strip_removal_inferred" or not flow.strip_removed or not flow.strip_removal_requested:
+    strip_verified = (flow.sealing_method == 'strip_removal_inferred'
+                      and flow.strip_removed and flow.strip_removal_requested)
+    confirmation = flow.classifier_confirmation or {}
+    classifier_verified = (flow.sealing_method == 'classifier_confirmed'
+        and confirmation.get('status') == 'sealed' and confirmation.get('hits', 0) >= 5
+        and confirmation.get('confirmed_at') is not None and confirmation.get('first_at') is not None
+        and confirmation['confirmed_at']-confirmation['first_at'] >= 1.)
+    if classifier_verified:
+        first, end = confirmation['first_at'], confirmation['confirmed_at']
+        if (recorder.start is None or recorder.end is None or recorder.start > first+.15
+                or recorder.end < end-.15 or any(g[0] <= end and g[1] >= first for g in recorder.gaps)):
+            review_reasons.append('Classifier sealing interval was not continuously recorded; review required.')
+            keep_raw = True
+    if review_reasons or not (strip_verified or classifier_verified):
         flow.sealed = False
+    result['sealing_verification_note'] = (
+        'Sealed: classifier confirmed.' if flow.sealed and classifier_verified else
+        'Sealed: inferred from verified strip removal.' if flow.sealed else
+        'Sealing not verified: '+dict(back_side='packet backside facing camera',
+            strip_hidden='strip area hidden', mouth_open='packet mouth open',
+            unclear='packet view uncertain', model_error='packet classifier unavailable',
+            packet_missing='packet not detected').get(flow.packet_classification.get('status'),
+            'verification incomplete or evidence requires review')+' when the session ended.')
     result.update(sealed=flow.sealed, evidence_review=review_reasons+placement_review,
                   placement_review_required=bool(placement_review),
                   unconfirmed_placements=flow.unconfirmed_placements,
