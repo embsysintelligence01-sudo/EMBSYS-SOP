@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import cv2
 import numpy as np
+from shared.camera.resolution import pixel_scale
+
 from engines.sealing.hand_tracking import draw_hand
 from engines.purity.stone_geometry import box_iou
 
@@ -37,7 +39,7 @@ def draw_hand_preview(frame, ts, preview, source_shape=None):
         cv2.line(image, tuple(thumb), tuple(index), color, 3)
         middle = np.rint((thumb+index)/2).astype(int)
         cv2.circle(image, tuple(middle), 6, color, -1)
-        label = f"{hand['handedness']} {hand['distance_px']:.0f} / {preview['pinch_px']} px"
+        label = f"{hand['handedness']} {hand['distance_px']:.0f} / {preview['pinch_px']:.0f} px"
         if not hand['selected']:
             label += " (ignored)"
         cv2.putText(image, label,
@@ -75,11 +77,12 @@ def home_view(home, dets, frame):
     if np.count_nonzero(gold & m)/n >= HOME_GOLD_FULL:
         return 'gold'
     hsv = cv2.cvtColor(np.ascontiguousarray(frame[cy1:cy2, cx1:cx2]), cv2.COLOR_BGR2HSV)[m]
-    pad = 40   # "white" relative to the bench right around it (light differs across the bench)
+    scale = pixel_scale(frame.shape)
+    pad = max(1, round(40*scale))   # "white" relative to nearby bench pixels
     ring = cv2.cvtColor(np.ascontiguousarray(frame[max(0, cy1-pad):min(fh, cy2+pad), max(0, cx1-pad):min(fw, cx2+pad)]),
                         cv2.COLOR_BGR2HSV).reshape(-1, 3)
     bench = ring[(ring[:, 1] < BG_WHITE_S_MAX) & (ring[:, 2] > 90)]
-    bench_v = float(np.median(bench[:, 2])) if len(bench) > 50 else float(BG_WHITE_V_MIN)
+    bench_v = float(np.median(bench[:, 2])) if len(bench) > 50*scale**2 else float(BG_WHITE_V_MIN)
     white = (hsv[:, 1] < BG_WHITE_S_MAX) & (hsv[:, 2] > .85*bench_v)
     return 'empty' if float(white.mean()) >= HOME_WHITE_EMPTY else 'covered'
 
@@ -115,7 +118,7 @@ class StoneRecordingArea:
             self.candidate = self.since = None
         else:
             bounds = np.asarray(stone, dtype=float)
-            if (self.candidate is None or np.max(np.abs(bounds-self.candidate)) > 6
+            if (self.candidate is None or np.max(np.abs(bounds-self.candidate)) > 6*pixel_scale(shape)
                     or self.last_ts is None or ts-self.last_ts > MAX_SAMPLE_GAP):
                 self.candidate, self.since = bounds.copy(), ts
             if ts-self.since >= HOLD_S:
@@ -285,7 +288,7 @@ class BoxRecordingTrigger:
             return None
         box=tuple(map(int,candidates[0].box));centre=np.asarray(candidates[0].c)
         probe=self.pickup.get('placement_probe')
-        if probe is None or source-probe['last']>2.5 or np.linalg.norm(centre-probe['centre'])>RETURN_MOVE_PX:
+        if probe is None or source-probe['last']>2.5 or np.linalg.norm(centre-probe['centre'])>RETURN_MOVE_PX*getattr(self,'pixel_scale',1.):
             self.pickup['placement_probe']=dict(first=source,last=source,count=1,centre=centre.copy())
             return None
         if source<=probe['last']:return None
@@ -354,7 +357,7 @@ class BoxRecordingTrigger:
             if sum(getattr(d,'idres',None) is not None and d.idres[0]==jid and d.idres[1]>=.6 for d in dets)!=1:continue
             accepted.add(jid);position=np.asarray(track['pos'])
             old=self.gallery_resting.get(jid)
-            if old is None or source-old[2]>2.5 or np.linalg.norm(position-old[1])>RETURN_MOVE_PX:
+            if old is None or source-old[2]>2.5 or np.linalg.norm(position-old[1])>RETURN_MOVE_PX*getattr(self,'pixel_scale',1.):
                 self.gallery_resting[jid]=(source,position.copy(),source)
             elif source>old[2]:
                 self.gallery_resting[jid]=(old[0],old[1],source)
@@ -366,6 +369,8 @@ class BoxRecordingTrigger:
     def observe(self, key, frame, ts, tracks, dets, settings, live_frame=None, live_ts=None):
         self.prepare(key)
         self.activity_lifecycle=bool(settings.get('activity_lifecycle',False))
+        self.pixel_scale = pixel_scale(frame.shape)
+        pinch_px = settings['pinch_px']*self.pixel_scale
         observation_ts = ts
         if live_ts is not None:
             if live_frame is None or live_frame.shape != frame.shape or live_ts < ts:
@@ -377,7 +382,7 @@ class BoxRecordingTrigger:
                 frame, observation_ts, dets = live_frame, live_ts, ()
             ts = live_ts
         self.preview = dict(timestamp=ts, shape=tuple(frame.shape[:2]), hands=[],
-                            pinch_px=settings['pinch_px'], hold_seconds=0.,
+                            pinch_px=pinch_px, hold_seconds=0.,
                             selection=settings.get('hand', 'Any'),
                             state='Waiting for stone area')
         box = pixel_box(settings['points'], frame.shape)
@@ -444,7 +449,7 @@ class BoxRecordingTrigger:
             # A confirmed empty home outranks a stale/misattached position ID.
             moved = np.linalg.norm(np.asarray(track['pos']) -
                                    np.array([(home.box[0]+home.box[2])/2,
-                                             (home.box[1]+home.box[3])/2])) > 40
+                                             (home.box[1]+home.box[3])/2])) > 40*self.pixel_scale
             if view != 'gold' and (home.confirmed_left or moved or not visible or inside(track['pos'])):
                 candidates.append(track)
                 if home.confirmed_left:
@@ -456,8 +461,9 @@ class BoxRecordingTrigger:
             return None
         recovery = self._recover_owner(ts, views, dets, inside, observation_ts)
         # The standalone uses a padded crop and measures in source pixels.
-        px = max(int(1.5*(x2-x1)), (HAND_CROP_MIN_PX-(x2-x1))//2)
-        py = max(int(1.5*(y2-y1)), (HAND_CROP_MIN_PX-(y2-y1))//2)
+        minimum_crop = round(HAND_CROP_MIN_PX*self.pixel_scale)
+        px = max(int(1.5*(x2-x1)), (minimum_crop-(x2-x1))//2)
+        py = max(int(1.5*(y2-y1)), (minimum_crop-(y2-y1))//2)
         height, width = frame.shape[:2]
         cx, cy = max(0, x1-px), max(0, y1-py)
         hand_frame = frame if live_frame is None else live_frame
@@ -476,7 +482,7 @@ class BoxRecordingTrigger:
             thumb, index = points[4], points[8]
             distance = float(np.linalg.norm(thumb-index))
             in_area = inside((thumb+index)/2)
-            pinched = distance <= settings['pinch_px']
+            pinched = distance <= pinch_px
             handedness = getattr(hand, 'handedness', 'Unknown')
             selected = settings.get('hand', 'Any') in ('Any', handedness)
             if selected:
@@ -532,7 +538,7 @@ class BoxRecordingTrigger:
                     and not at_other_home and track['mask'] is not None and np.any(track['mask'])):
                 position = np.asarray(track['pos'])
                 old = self.resting.get(jid)
-                if old is None or np.linalg.norm(position-old[1]) > RETURN_MOVE_PX:
+                if old is None or np.linalg.norm(position-old[1]) > RETURN_MOVE_PX*self.pixel_scale:
                     self.resting[jid] = ts, position.copy()
                 elif ts-old[0] >= RETURN_STABLE_S:
                     x, y = map(int, track['origin'])

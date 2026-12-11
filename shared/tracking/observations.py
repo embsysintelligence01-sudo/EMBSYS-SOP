@@ -62,7 +62,7 @@ def merge_dets(group):
     return Det(box, c, float(area), max(d.conf for d in group), gold, mask, (x1, y1))
 
 
-def merge_pieces(dets):
+def merge_pieces(dets, distance_scale=1.):
     """Join detections whose masks touch (or overlap / sit inside each other) into one.
     A spread-out chain often comes back as a big detection plus a separate piece; the model's
     own IoU-based NMS keeps both because they barely overlap."""
@@ -77,7 +77,7 @@ def merge_pieces(dets):
 
     for i in range(len(dets)):
         for j in range(i + 1, len(dets)):
-            if root(i) != root(j) and touching(dets[i], dets[j], MERGE_GAP_PX):
+            if root(i) != root(j) and touching(dets[i], dets[j], round(MERGE_GAP_PX*distance_scale)):
                 group_of[root(j)] = root(i)
     groups = {}
     for i, d in enumerate(dets):
@@ -85,12 +85,12 @@ def merge_pieces(dets):
     return [g[0] if len(g) == 1 else merge_dets(g) for g in groups.values()]
 
 
-def gold_fraction(hsv, mask):
+def gold_fraction(hsv, mask, distance_scale=1.):
     """Share of gold-coloured pixels among the non-background pixels under mask (None if too few)."""
     h, s, v = (c.astype(np.int16) for c in hsv[mask > 0].T)
     background = ((s < BG_WHITE_S_MAX) & (v > BG_WHITE_V_MIN)) | (v < BG_DARK_V_MAX)
     n = int((~background).sum())
-    if n < GOLD_MIN_PX:
+    if n < max(1, GOLD_MIN_PX*distance_scale**2):
         return None
     skin = (h <= SKIN_H_MAX) & (s >= SKIN_S_MIN) & ~background
     if float(skin.sum()) / n > SKIN_MAX_FRAC:
@@ -99,24 +99,26 @@ def gold_fraction(hsv, mask):
     return float(gold.sum()) / n
 
 
-def otsu_jewel_mask(img, mask):
+def otsu_jewel_mask(img, mask, distance_scale=1.):
     """Jewel pixels by Otsu on saturation (gold is saturated; the white bench and the dark stone are
     not), kept to the detection's mask."""
     sat = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[:, :, 1]
-    _, otsu = cv2.threshold(cv2.GaussianBlur(sat, (5, 5), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    otsu = cv2.morphologyEx(otsu, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    side = 2*round(2*distance_scale)+1
+    _, otsu = cv2.threshold(cv2.GaussianBlur(sat, (side, side), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    otsu = cv2.morphologyEx(otsu, cv2.MORPH_CLOSE, np.ones((side, side), np.uint8))
     otsu[mask == 0] = 0
     return otsu
 
 
-def count_link_holes(img, mask):
+def count_link_holes(img, mask, distance_scale=1.):
     """Holes inside the jewel's Otsu-on-saturation mask: a chain's links leave many however it is
     piled; bangles, rings and pendants almost none."""
-    otsu = otsu_jewel_mask(img, mask)
+    otsu = otsu_jewel_mask(img, mask, distance_scale)
     contours, hierarchy = cv2.findContours(otsu, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
     if hierarchy is None:
         return 0
-    return sum(1 for c, h in zip(contours, hierarchy[0]) if h[3] >= 0 and cv2.contourArea(c) >= CHAIN_HOLE_MIN_PX)
+    return sum(1 for c, h in zip(contours, hierarchy[0])
+               if h[3] >= 0 and cv2.contourArea(c) >= CHAIN_HOLE_MIN_PX*distance_scale**2)
 
 
 def appearance(frame, det, siglip=None, rotations=False):
@@ -136,12 +138,13 @@ def appearance(frame, det, siglip=None, rotations=False):
     bench = (hsv[:, :, 1] < BG_WHITE_S_MAX) & (hsv[:, :, 2] > BG_WHITE_V_MIN)
     jewel = ((mask > 0) & ~bench & (img.max(axis=2) > 0)).astype(np.uint8) * 255
     pixels = int(np.count_nonzero(jewel))
-    if pixels < GOLD_MIN_PX:
+    scale = pixel_scale(frame.shape)
+    if pixels < max(1, GOLD_MIN_PX*scale**2):
         return None
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     colour = cv2.calcHist([lab], [0, 1, 2], jewel, [8, 8, 8], [0, 256, 0, 256, 0, 256]).flatten()
     colour /= max(float(colour.sum()), 1.0)
-    app = dict(pixels=pixels, colour=colour, chain=count_link_holes(img, mask) >= CHAIN_MIN_HOLES, emb=None)
+    app = dict(pixels=pixels, colour=colour, chain=count_link_holes(img, mask, scale) >= CHAIN_MIN_HOLES, emb=None)
     if siglip is not None:
         app["emb"] = siglip_embed(siglip, img, siglip_mask(img, mask, jewel), rotations)
     return app
@@ -259,7 +262,8 @@ def crop_box(frame, box, pad=ID_CROP_PAD):
     """The detection box plus a little bench around it, shrunk to at most ID_CROP_MAX px."""
     x1, y1, x2, y2 = (int(v) for v in box)
     h, w = frame.shape[:2]
-    px, py = int((x2 - x1) * pad) + 4, int((y2 - y1) * pad) + 4
+    border = round(4*pixel_scale(frame.shape))
+    px, py = int((x2 - x1) * pad) + border, int((y2 - y1) * pad) + border
     c = frame[max(0, y1 - py):min(h, y2 + py), max(0, x1 - px):min(w, x2 + px)]
     if c.size and max(c.shape[:2]) > ID_CROP_MAX:
         f = ID_CROP_MAX / max(c.shape[:2])

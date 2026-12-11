@@ -100,6 +100,8 @@ class PledgeAdapter:
             self.rub_models = self.tracker.RubPhotoModels()
             self.acid_models = self.tracker.AcidModelCache()
             self.tracker.CAPTURE_DIR = str(directory / "purity")
+            from shared.camera.resolution import REFERENCE_SIZE
+
             worker = self.tracker.Worker(
                 source,
                 roi,
@@ -111,6 +113,7 @@ class PledgeAdapter:
                 acid_models=self.acid_models,
                 visualization=self.debug,
                 prepared_models=self.prepared,
+                calibration_size=REFERENCE_SIZE,
             )
             worker.identity_extractor = self.prepared.pop("identity_extractor", None)
             worker.initialization.connect(lambda value: self.check_readiness())
@@ -139,6 +142,9 @@ class PledgeAdapter:
             if activity["linked"]:
                 if self.context is not None:
                     handoff = self.context.payload()
+                    native_roi = getattr(handoff['worker'], 'roi', None)
+                    if native_roi is not None:
+                        roi = native_roi.tolist()
                 else:
                     handoff = recovered_handoff(
                         message.get("history"), source, camera, roi

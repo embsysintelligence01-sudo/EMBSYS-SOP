@@ -38,6 +38,7 @@ def create_app(controller):
         lifespan=lifespan,
     )
     token = controller.settings.token
+    controller_epoch = secrets.token_hex(16)
     downloads = ReportDownloads(controller.store, controller.settings.runtime)
 
     @app.exception_handler(PackageBusy)
@@ -191,7 +192,7 @@ def create_app(controller):
 
     @app.get("/api/hardware")
     def hardware():
-        return controller.state()
+        return dict(controller.state(), controller_epoch=controller_epoch)
 
     @app.post("/api/queue", status_code=201)
     def enqueue(body: QueueRequest):
@@ -203,7 +204,10 @@ def create_app(controller):
         return {"removed": activity_id}
 
     @app.post("/api/commands")
-    def command(body: CommandRequest):
+    def command(body: CommandRequest, request: Request):
+        epoch = request.headers.get("x-embsys-controller-epoch")
+        if epoch is not None and epoch != controller_epoch:
+            raise Conflict("Controller restarted; wait for panel synchronization and press again")
         return controller.command(body.command_id, body.name, body.confirmed)
 
     return app

@@ -46,8 +46,8 @@ class IndependentReactionTests(unittest.TestCase):
         with case() as (m,events):
             first=m.active;feed(m,first,10,17.8)
             test=first['multi_region'].tests[0]
-            m._queue_finalization=Mock();m._finish(17.8,reason='NEXT_JEWEL_PICKUP')
-            m._new_cycle(2,snap(18,held=2),18);second=m.active
+            m._queue_finalization=Mock();m._finish(18,reason='NEXT_JEWEL_PICKUP')
+            m._new_cycle(2,snap(18.1,held=2),18.1);second=m.active
             second['multi_region'].tests=[copy.deepcopy(test)]
             worker=m._reaction_worker();owners=[];calls=[]
             def classify(a,session,token):
@@ -60,7 +60,6 @@ class IndependentReactionTests(unittest.TestCase):
             self.assertEqual(2,len(calls));self.assertEqual(1,len(set(owners)))
             self.assertEqual('gold_22k',first['multi_region'].tests[0]['prediction']['prediction'])
             self.assertEqual('non_gold',second['multi_region'].tests[0]['prediction']['prediction'])
-            m.reaction_tails.clear()
 
     def test_default_mode_is_preserved_and_independent_setting_persists(self):
         self.assertEqual('Current Logic',ExperimentalConfiguration().classification_mode)
@@ -82,26 +81,26 @@ class IndependentReactionTests(unittest.TestCase):
             m._commit=Mock();m._queue_finalization=Mock();m._finish(19);m._save(a)
             self.assertEqual(1,m.classifier.predict.call_count) # export reuses result
 
-    def test_next_pickup_before_end_keeps_old_clock_and_shared_recording(self):
+    def test_next_pickup_before_end_preserves_only_the_old_recording_interval(self):
         with case() as (m,events):
             old=m.active;feed(m,old,10,14)
-            m._queue_finalization=Mock();m._finish(14,reason='NEXT_JEWEL_PICKUP')
-            self.assertIn(old['id'],m.reaction_tails)
-            self.assertIsNone(old['multi_region'].finished)
-            self.assertEqual(18,old['multi_region'].tests[0]['reaction_end'])
+            m._queue_finalization=Mock()
+            m._finish(14,reason='NEXT_JEWEL_PICKUP')
             m._new_cycle(2,snap(14,held=2),14);new=m.active
             for raw in np.arange(14.2,18.3,.2):
                 ts=round(float(raw),3);s=snap(ts,frame=scene(acid=True))
                 m.journal.offer(s['frame'],ts);m.journal.queue.join();m.last_ts=ts
-                m._independent_tick(s,QUAD,True)
-            m.reaction_jobs.poll(wait=True)
+                m._independent_tick(s)
+            m._save(old)
             self.assertIs(new,m.active);self.assertEqual(2,new['jewel_id'])
-            self.assertNotIn(old['id'],m.reaction_tails)
-            self.assertEqual('COMPLETE',old['multi_region'].tests[0]['classification_status'])
-            self.assertEqual(18,old['finished']);self.assertEqual(14,old['activity_finished'])
+            test=old['multi_region'].tests[0]
+            self.assertEqual(18,test['reaction_end'])
+            self.assertEqual(14,old['finished'])
+            self.assertEqual('REACTION_INCOMPLETE',test['classification_status'])
+            self.assertIn('REACTION_INCOMPLETE',test['classification_blockers'])
+            self.assertLessEqual(test['reaction_image_timestamp'],14)
             self.assertFalse(m.journal.closed)
-            result=[p for kind,p in events if kind=='reaction_classification' and p['status']=='COMPLETE'][-1]
-            self.assertEqual((old['id'],1,'A1'),(result['token'],result['jewel_id'],result['acid_test_id']))
+            m.classifier.predict.assert_not_called()
 
     def test_pending_or_invalid_classifier_does_not_gate_the_next_pickup(self):
         with case() as (m,events):
@@ -120,6 +119,32 @@ class IndependentReactionTests(unittest.TestCase):
             m.reaction_jobs.poll(wait=True)
             self.assertEqual('invalid',old['multi_region'].tests[0]['prediction']['prediction'])
             self.assertEqual(2,m.active['jewel_id'])
+
+    def test_late_pickup_boundary_invalidates_an_already_started_result(self):
+        with case() as (m, _):
+            entered, release = threading.Event(), threading.Event()
+
+            def predict(*args):
+                entered.set()
+                release.wait(5)
+                return dict(prediction='gold_22k', confidence=.97)
+
+            m.classifier.predict.side_effect = predict
+            old = m.active
+            try:
+                feed(m, old, 10, 18.2)
+                self.assertTrue(entered.wait(2))
+                m._queue_finalization = Mock()
+                m._handoff(2, snap(18.2, held=2), 17.5, 'Confirmed next pickup')
+                self.assertEqual(2, m.active['jewel_id'])
+            finally:
+                release.set()
+            m._save(old)
+            test = old['multi_region'].tests[0]
+            self.assertEqual('REACTION_INCOMPLETE', test['classification_status'])
+            self.assertIsNone(test.get('prediction'))
+            self.assertLessEqual(test['reaction_image_timestamp'], 17.5)
+            self.assertEqual(2, m.active['jewel_id'])
 
     def test_missing_hands_recovered_from_recorded_frames_without_changing_window(self):
         with case() as (m,events):
@@ -155,15 +180,6 @@ class IndependentReactionTests(unittest.TestCase):
             feed(m,a,18,18.2);m.reaction_jobs.poll(wait=True)
             self.assertEqual('COMPLETE',a['multi_region'].tests[0]['classification_status'])
             self.assertTrue(m.models.surface.called)
-
-    def test_shutdown_preserves_a_tail_that_did_not_get_five_seconds(self):
-        with case() as (m,events):
-            old=m.active;feed(m,old,10,14)
-            m._queue_finalization=Mock();m._finish(14,reason='NEXT_JEWEL_PICKUP')
-            m._close_reaction_tails(15);m.reaction_jobs.poll(wait=True)
-            t=old['multi_region'].tests[0]
-            self.assertIn('REACTION_INCOMPLETE',t['classification_blockers'])
-            m.classifier.predict.assert_not_called()
 
     def test_classifier_failure_is_terminal_and_does_not_reassign_result(self):
         with case() as (m,events):

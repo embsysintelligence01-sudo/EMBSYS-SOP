@@ -146,13 +146,14 @@ def rubbing_evidence(polys, confs, frame_shape, stone):
         mask = np.zeros((y2 - y1, x2 - x1), np.uint8)
         cv2.fillPoly(mask, [(poly - (x1, y1)).astype(np.int32)], 1)
         raw = int(mask.sum())
-        if raw < RUB_MIN_MASK_PX:
+        minimum = max(1, RUB_MIN_MASK_PX*pixel_scale(frame_shape)**2)
+        if raw < minimum:
             continue
         on_stone = np.zeros_like(mask)
         on_stone[iy1-y1:iy2-y1, ix1-x1:ix2-x1] = mask[iy1-y1:iy2-y1, ix1-x1:ix2-x1]
         on_stone = largest_component(on_stone)
         n = int(on_stone.sum())
-        if n < RUB_MIN_MASK_PX or n / raw < RUB_MIN_INSIDE_RATIO:
+        if n < minimum or n / raw < RUB_MIN_INSIDE_RATIO:
             continue
         score = float(confidence) * (n / raw) * n
         if best is None or score > best[0]:
@@ -229,11 +230,11 @@ class RubbingObserver:
             self.suspend(ts)
             return
         ev = rubbing_evidence(polys, confs, frame_shape, stone)
-        self.judge(ev, ts)
+        self.judge(ev, ts, pixel_scale(frame_shape))
         if self.ev is not None:
             self.ev = dict(self.ev, timestamp=ts, frame=source_frame)
 
-    def judge(self, ev, ts):
+    def judge(self, ev, ts, distance_scale=1.):
         self.ev, self.rubbing, self.ts = ev, False, ts
         if ev is None:
             self.prev = None
@@ -242,7 +243,7 @@ class RubbingObserver:
         if self.motion_stone is not None:
             previous = self.motion_stone
             displacement = np.linalg.norm((stone[:2] + stone[2:] - previous[:2] - previous[2:]) / 2)
-            if box_iou(stone, previous) >= .95 and displacement <= RUB_STONE_JITTER_PX:
+            if box_iou(stone, previous) >= .95 and displacement <= RUB_STONE_JITTER_PX*distance_scale:
                 stone = previous
         self.motion_stone = stone
         size = np.maximum(stone[2:] - stone[:2], 1.)
@@ -256,6 +257,6 @@ class RubbingObserver:
         move = float(np.linalg.norm(point - previous[0]))
         self.moves.append((ts, move))
         recent = [distance for when, distance in self.moves if 0 <= ts - when < RUB_GAP_S][-RUB_MOVE_WINDOW:]
-        self.rubbing = (len(recent) == RUB_MOVE_WINDOW and max(recent) >= 1.2 * RUB_MOVE_PX
-                        and sum(recent) / RUB_MOVE_WINDOW >= .6 * RUB_MOVE_PX)
+        self.rubbing = (len(recent) == RUB_MOVE_WINDOW and max(recent) >= 1.2 * RUB_MOVE_PX*distance_scale
+                        and sum(recent) / RUB_MOVE_WINDOW >= .6 * RUB_MOVE_PX*distance_scale)
 

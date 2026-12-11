@@ -201,6 +201,9 @@ class RTSPGrabber(threading.Thread):
         self.af_state = {}        # the camera's own brightness, restored when anti-flicker is switched off
         self.af_busy_until = 0.0  # applying anti-flicker pauses the frames for a few seconds: not a lost stream
         self.on_af = None         # called with the read-back message after applying
+        self.on_format = None     # called before any frames of the negotiated format are published
+        self.source_format = None
+        self.lock_resolution = False
         self.on_frame = None      # non-blocking evidence recorder, independent of inference
         self.frame, self.ts = None, 0.0
         self.lock = threading.Lock()
@@ -228,9 +231,11 @@ class RTSPGrabber(threading.Thread):
                 self.problem = (f"USB camera {self.source} not found: check the cable or try another camera number"
                                 if isinstance(self.source, int) else
                                 "Camera reachable but the stream did not open: check user, password and channel")
+                cap.release()
                 time.sleep(2)
                 continue
             self.connected, self.problem = True, ""
+            announced = None
             self.af_dirty = True
             while self.running:
                 if self.af_dirty and isinstance(self.source, int) and self.af is not None:
@@ -247,6 +252,25 @@ class RTSPGrabber(threading.Thread):
                 if not ok:
                     break
                 captured_at = time.time()
+                size = (f.shape[1], f.shape[0])
+                if (self.lock_resolution and self.source_format is not None
+                        and size != self.source_format['actual_size']):
+                    self.problem = 'Camera frame size changed. Reconnect to start a session at the new size.'
+                    continue
+                if announced != size:
+                    reported_fps = cap.get(cv2.CAP_PROP_FPS)
+                    reported_fourcc = cap.get(cv2.CAP_PROP_FOURCC)
+                    fourcc = int(reported_fourcc) if np.isfinite(reported_fourcc) else 0
+                    self.source_format = dict(actual_size=size,
+                        requested=self.camera.get('resolution') if isinstance(self.source, int) else None,
+                        source='USB' if isinstance(self.source, int) else 'STREAM',
+                        advertised_fps=reported_fps if np.isfinite(reported_fps) and reported_fps > 0 else None,
+                        fourcc=''.join(chr((fourcc >> offset) & 255) for offset in (0,8,16,24)).strip('\0'))
+                    announced = size
+                    self.problem = ''
+                    if self.on_format is not None:
+                        self.on_format(self.source_format)
+                self.problem = ''
                 if self.on_frame is not None:
                     self.on_frame(f, captured_at)
                 with self.lock:

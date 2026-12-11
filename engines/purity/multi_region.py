@@ -460,10 +460,21 @@ class MultiRegionSession:
         self.events = [e for e in self.events if e['timestamp']<=timestamp]
         for test in self.tests:
             test['verifier'] = None  # No live camera frames retained in deferred state.
+            if (test.get('classification_evidence_end') or timestamp) > timestamp:
+                for key in list(test):
+                    if (key in ('prediction', 'background_classification_done', 'frame_counts',
+                                'rejected_frames', 'recovered_observations', 'observation_recovery_errors')
+                            or key.startswith(('classification_', 'baseline_capture_'))
+                            or key.endswith(('_image', '_image_timestamp'))):
+                        test.pop(key)
+            if (test.get('application_verified_at') or timestamp) > timestamp:
+                test.update(application_outside_activity_at=test['application_at'],
+                            application_at=None, application_verified_at=None, reaction_end=None,
+                            application_crop=None)
             if test['application_at'] is None and test['state'] not in ('REJECTED','MERGED'):
                 test.update(state='INCOMPLETE',classification_status='APPLICATION_UNVERIFIED')
             elif test['reaction_end'] is not None and timestamp < test['reaction_end']:
-                test.update(state='INCOMPLETE',classification_status='REACTION_INCOMPLETE')
+                test.update(state='INCOMPLETE',classification_status='REACTION_INCOMPLETE',prediction=None)
 
     def invalidate_geometry(self, timestamp):
         self.geometry_uncertain = True

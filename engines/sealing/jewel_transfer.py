@@ -10,6 +10,7 @@ from int8_models import OpenVINOYolo
 from continuous_testing import visibility, choose_hand_jewel, PICKUP_STATES, HAND
 from .strip_verification import Pickup, INSIDE, PICKED, UNVERIFIED, INTERACTING
 from .transfer import TransferFollower
+from shared.camera.resolution import pixel_scale
 
 
 class GoldPredictor:
@@ -103,6 +104,7 @@ class TrackingBridge(original.Worker):
 
     def process(self, frame, t, capture=True):
         self.frame_wh = (frame.shape[1], frame.shape[0])
+        self.camera_scale = pixel_scale(frame.shape)
         self.ensure_roi()
         all_taken = self.mode == "LOCKED" and self.tracks and all(tr.id in self.inactive_ids for tr in self.tracks)
         if all_taken and not self.transfer_active:

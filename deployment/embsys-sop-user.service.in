@@ -6,7 +6,7 @@ After=network.target
 WorkingDirectory=@ROOT@
 Environment=PYTHONUNBUFFERED=1
 EnvironmentFile=-@ROOT@/configs/service.env
-ExecStart=@ROOT@/runtime/environments/controller/bin/python @ROOT@/main.py --mode production --hardware virtual
+ExecStart=@ROOT@/runtime/environments/controller/bin/python @ROOT@/main.py --mode production --hardware @HARDWARE@
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=120

@@ -88,21 +88,15 @@ journalctl --user -u embsys-sop.service
 ```
 
 Lingering lets the user controller start at boot without a desktop login. The
-user account still needs device permissions. Panel/viewer clients belong in a
-desktop session and are not required by the backend. Service shutdown requests
+user account still needs device permissions. The virtual panel and debug viewer are desktop clients and are optional. The
+Arduino client runs with the controller in serial mode. Service shutdown requests
 safe STOP; it does not kill an engine to switch workflows. Engines drain source
 evidence on controller EOF; interrupted records remain reviewable on restart.
 `KillMode=process` avoids destroying evidence workers with the API parent.
 
-Physical serial is a prepared interface boundary, not a commissioned device:
-
-```bash
-python3 main.py --mode production --hardware serial
-python3 main.py --mode debug --hardware serial
-```
-
-These fail explicitly until a validated serial adapter is supplied. Virtual
-hardware is fully testable without USB buttons/LCD/LEDs.
+The physical Arduino panel uses the same controller and hardware routes.
+Select `--hardware serial` and configure a stable Linux serial device.
+See [Arduino panel installation and diagnostics](PHYSICAL_PANEL.md).
 
 For authenticated LAN access, supply an API token of at least 32 characters using
 the ignored `configs/service.env` or process environment, plus a TLS certificate

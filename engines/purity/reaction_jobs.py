@@ -33,11 +33,14 @@ class ReactionJobs:
 
     def submit(self,a,now,force=False):
         session=a['multi_region']
+        if a.get('finished') is not None:
+            now = min(now, a['finished'])
         with self.lock:
             for test in session.tests:
                 key=(a['id'],test['acid_test_id'])
-                if key in self.completed:
-                    test.update(copy.deepcopy(self.completed[key]));continue
+                prior = self.completed.get(key)
+                if prior is not None and (a.get('finished') is None or prior[0] <= a['finished']):
+                    test.update(copy.deepcopy(prior[1]));continue
                 if key in self.jobs or test.get('background_classification_done') or test.get('merged_into'):continue
                 end=test.get('reaction_end')
                 if not force and (end is None or now<end):continue
@@ -56,13 +59,15 @@ class ReactionJobs:
                 self.monitor.emit('reaction_classification',token=a['id'],jewel_id=a['jewel_id'],
                     acid_test_id=test['acid_test_id'],status='CLASSIFICATION_PENDING')
                 future=self.pool.submit(self._run,a,frozen,token)
-                self.jobs[key]=(future,a,test['acid_test_id'],token)
+                self.jobs[key]=(future,a,test['acid_test_id'],token,frozen.finished)
 
     def _run(self,a,session,token):
         self.monitor.emit('reaction_classification',token=a['id'],jewel_id=a['jewel_id'],
             acid_test_id=session.tests[0]['acid_test_id'],status='PROCESSING')
         self.monitor.journal.flush_through(session.finished,timeout=5.)
-        self._recover(session)
+        reaction_end = session.tests[0].get('reaction_end')
+        if reaction_end is not None and reaction_end <= session.finished:
+            self._recover(session)
         session.classify(self.monitor.journal,self.monitor.classifier,self.monitor._picture,a['directory'])
         from session_evidence import atomic_json
         atomic_json(a['directory']/(session.tests[0]['acid_test_id']+'_classification.json'),
@@ -123,10 +128,11 @@ class ReactionJobs:
 
     def poll(self,cycle=None,wait=False):
         with self.lock:items=list(self.jobs.items())
-        for key,(future,a,tid,token) in items:
+        for key,(future,a,tid,token,evidence_end) in items:
             if cycle is not None and key[0]!=cycle:continue
+            within_boundary = a.get('finished') is None or evidence_end <= a['finished']
             if not wait and not future.done():
-                if future.running():
+                if future.running() and within_boundary:
                     with self.lock:
                         test=next((t for t in a['multi_region'].tests if t['acid_test_id']==tid),None)
                         if test is not None:test['classification_status']='PROCESSING'
@@ -136,7 +142,8 @@ class ReactionJobs:
             with self.lock:
                 if key not in self.jobs:continue
                 test=next((t for t in a['multi_region'].tests if t['acid_test_id']==tid),None)
-                if test is not None and not test.get('merged_into'):
+                if (test is not None and not test.get('merged_into')
+                        and (a.get('finished') is None or evidence_end <= a['finished'])):
                     # Association/residue and source evidence belong to the live
                     # observer. A delayed classifier must never replace them.
                     for name,value in result.items():
@@ -148,10 +155,11 @@ class ReactionJobs:
                         test.pop('prediction',None);test['classification_status']='UNCERTAIN'
                         test['classification_blockers']=sorted(critical.intersection(test['uncertainties']))
                     test['background_classification_done']=True
-                    self.completed[key]={k:copy.deepcopy(v) for k,v in test.items()
+                    test['classification_evidence_end'] = evidence_end
+                    self.completed[key]=(evidence_end,{k:copy.deepcopy(v) for k,v in test.items()
                         if k in ('prediction','state','frame_counts','rejected_frames','recovered_observations',
                                  'observation_recovery_errors','evidence_errors','background_classification_done')
-                        or k.startswith(('classification_','baseline_capture_')) or k.endswith(('_image','_image_timestamp'))}
+                        or k.startswith(('classification_','baseline_capture_')) or k.endswith(('_image','_image_timestamp'))})
                     self.monitor.emit('reaction_classification',token=a['id'],jewel_id=a['jewel_id'],
                         acid_test_id=tid,status=test['classification_status'],data=a['multi_region'].snapshot())
                 self.monitor.journal.release_interval(token)
@@ -160,10 +168,15 @@ class ReactionJobs:
     def finish(self,a):
         self.submit(a,a['finished'],force=True)
         self.poll(a['id'],wait=True)
+        # An earlier job may have finished after a debounced pickup shortened
+        # the activity. Export the bounded evidence if that result was discarded.
+        self.submit(a,a['finished'],force=True)
+        self.poll(a['id'],wait=True)
         with self.lock:
             for test in a['multi_region'].tests:
                 result=self.completed.get((a['id'],test['acid_test_id']))
-                if result is not None:test.update(copy.deepcopy(result))
+                if result is not None and result[0] <= a['finished']:
+                    test.update(copy.deepcopy(result[1]))
         return a['multi_region'].snapshot(a['finished'])
 
     def close(self):

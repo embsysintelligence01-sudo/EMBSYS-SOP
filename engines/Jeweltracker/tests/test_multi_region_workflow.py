@@ -90,11 +90,13 @@ class MultiRegionWorkflowTests(unittest.TestCase):
             monitor._new_cycle(2,snap(14,held=2),14)
             self.assertEqual(1,active['jewel_id'])
             self.assertEqual(2,monitor.active['jewel_id'])
-            self.assertEqual('REACTION_INCOMPLETE',active['multi_region'].tests[0]['classification_status'])
             self.assertEqual(18,active['multi_region'].tests[0]['reaction_end'])
             self.assertEqual(0,len(monitor.active['multi_region'].tests))
             self.assertIn(1,monitor.captured_ids)
             self.assertTrue(monitor.acid_cancellations[active['id']].is_set())
+            monitor._commit=Mock()
+            monitor._save(active)
+            self.assertEqual('REACTION_INCOMPLETE',active['multi_region'].tests[0]['classification_status'])
             monitor._finish(14.1)
 
     def test_compare_only_preserves_production_baseline_and_residue(self):

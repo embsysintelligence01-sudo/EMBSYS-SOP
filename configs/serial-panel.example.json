@@ -1,0 +1,13 @@
+{
+  "device": "/dev/embsys-panel",
+  "buttons": {
+    "start": "SW1",
+    "stop": "SW2",
+    "reset": "SW3"
+  },
+  "led_bits": {
+    "ready": 0,
+    "running": 1,
+    "fault": 2
+  }
+}
