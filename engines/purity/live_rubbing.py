@@ -45,6 +45,8 @@ class StoneWatcher(threading.Thread):
 
     def run(self):
         last_ts, last_started = None, -1e9
+        anchor = None
+        motion_ts, current = None, None
         while self.running:
             if time.monotonic()-last_started < self.min_interval:
                 time.sleep(.005)
@@ -57,6 +59,22 @@ class StoneWatcher(threading.Thread):
             if ts == last_ts:
                 time.sleep(0.005)  # wait only when the camera has no new frame
                 continue
+            # During a verified stationary idle period, refresh at least every
+            # 400 ms. A changed image resumes the original 200 ms interval.
+            adaptive = getattr(self, 'adaptive_idle', None)
+            if adaptive is not None:
+                new_frame = motion_ts != ts
+                if new_frame:
+                    current = cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA)
+                    motion_ts = ts
+                if (anchor is not None and self.present and adaptive()
+                        and time.monotonic()-last_started < .4
+                        and cv2.absdiff(current, anchor).mean() < 1.):
+                    if new_frame and getattr(self.model, 'resources', None) is not None:
+                        self.model.resources.count('stone_idle_frame_deferred')
+                    time.sleep(.005)
+                    continue
+                anchor = current
             last_ts, last_started = ts, time.monotonic()
             try:
                 self.update(frame, captured_at=ts)

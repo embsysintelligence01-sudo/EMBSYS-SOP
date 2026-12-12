@@ -1,6 +1,8 @@
 """Execute fixed-640 stone ONNX or OpenVINO IR models with a bounded CPU budget."""
+from shared.inference.resources import openvino_cpu_config
 from model_registry import model_path, asset_dir, resolve_model
 from pathlib import Path
+from contextlib import nullcontext
 import threading
 
 import numpy as np
@@ -31,10 +33,7 @@ class StoneOnnxModel:
         shapes = [tuple(output.shape) for output in model.outputs]
         if shapes != [(1, 37, 8400), (1, 32, 160, 160)]:
             raise ValueError(f'Unexpected single-class stone segmentation outputs: {shapes}')
-        config = {
-            'PERFORMANCE_HINT': 'LATENCY', 'INFERENCE_NUM_THREADS': 2,
-            'NUM_STREAMS': 1, 'ENABLE_CPU_PINNING': False,
-        }
+        config = openvino_cpu_config()
         if not self.quantized:
             config['INFERENCE_PRECISION_HINT'] = 'f32'
         self.compiled = core.compile_model(model, 'CPU', config)
@@ -44,6 +43,11 @@ class StoneOnnxModel:
 
     def predict(self, source, imgsz=640, conf=0.20, device='cpu', verbose=False,
                 return_masks=False):
+        resources = getattr(self, 'resources', None)
+        with resources.slot('stone') if resources else nullcontext():
+            return self._predict(source, imgsz, conf, device, return_masks)
+
+    def _predict(self, source, imgsz, conf, device, return_masks):
         if imgsz != 640 or device != 'cpu':
             raise ValueError('Stone execution requires imgsz=640 and device=cpu')
         padded = self.letterbox(image=source)

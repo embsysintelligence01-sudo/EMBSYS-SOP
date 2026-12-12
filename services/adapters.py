@@ -2,12 +2,15 @@
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import time
 from app.config import ROOT, JEWEL, PACKET, RELEASING
 from services.evidence import publish
 from services.handoff import SurveillanceHandoff, recovered_handoff
 from services.identity import plain
+from shared.inference.resources import RESOURCE_MODES, configure_cpu_libraries, native_budget
+from engines.purity.deferred_classification import CURRENT, DEFERRED_MODES
 
 
 class PledgeAdapter:
@@ -36,17 +39,42 @@ class PledgeAdapter:
         self.table = []
         self.sealing_state = {}
         self.identity_key = None
-        self.identity_version = 0
+        self.identity_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="identity-audit")
+        self.identity_checkpoint = None
+        self.identity_handoff = None
+        self.identity_final = None
         self.diagnostics = None
         self.prepared = {}
+        self.resource_mode = os.environ.get('EMBSYS_PURITY_RESOURCE_MODE', RESOURCE_MODES[0])
+        if self.resource_mode not in RESOURCE_MODES or self.resource_mode == RESOURCE_MODES[-1]:
+            raise ValueError('Select a live EMBSYS_PURITY_RESOURCE_MODE')
+        from engines.purity.tracking_optimization import EVIDENCE_MODES
+        self.evidence_mode = os.environ.get('EMBSYS_PURITY_EVIDENCE_MODE', EVIDENCE_MODES[0])
+        if self.evidence_mode not in EVIDENCE_MODES[:-1]:
+            raise ValueError('Select a live EMBSYS_PURITY_EVIDENCE_MODE')
+        self.classification_mode = os.environ.get('EMBSYS_PURITY_CLASSIFICATION_MODE', CURRENT)
+        if self.classification_mode not in (CURRENT, *DEFERRED_MODES):
+            raise ValueError('Select a live EMBSYS_PURITY_CLASSIFICATION_MODE')
+        self.resources_configured = False
         self.readiness = None
 
     def prepare(self, engine):
         """Warm only reusable model resources, never a camera or a session."""
         if engine != "purity" or self.prepared:
             return
+        with native_budget(self.resource_mode):
+            self._prepare_purity()
+
+    def _configure_resources(self):
+        import cv2
+        if not self.resources_configured:
+            configure_cpu_libraries(self.resource_mode, self.tracker.TORCH_THREADS, cv2.getNumThreads())
+            self.resources_configured = True
+
+    def _prepare_purity(self):
         import numpy as np
 
+        self._configure_resources()
         gold = self.tracker.SharedGoldModel(self.tracker.MODEL_PATH)
         self.prepared["gold"] = gold
         gold.predict(np.zeros((320, 320, 3), np.uint8), device="cpu", verbose=False)
@@ -96,11 +124,19 @@ class PledgeAdapter:
 
             self.tracker.RTSPGrabber = VideoFileGrabber
         if activity["engine"] == "purity":
+            self._configure_resources()
+            self.context = None
+            self.identity_key = None
             zones = json.loads(Path(self.tracker.ZONES_FILE).read_text())
             self.rub_models = self.tracker.RubPhotoModels()
             self.acid_models = self.tracker.AcidModelCache()
             self.tracker.CAPTURE_DIR = str(directory / "purity")
             from shared.camera.resolution import REFERENCE_SIZE
+            from engines.purity.selective_recovery import RECOVERY_MODES, COMPRESSION_MODES
+            from engines.purity.tracking_optimization import ExperimentalConfiguration
+
+            if not self.debug and isinstance(source, int):
+                camera = dict(camera, resolution="1920x1080")
 
             worker = self.tracker.Worker(
                 source,
@@ -116,6 +152,30 @@ class PledgeAdapter:
                 calibration_size=REFERENCE_SIZE,
             )
             worker.identity_extractor = self.prepared.pop("identity_extractor", None)
+            worker.require_pickup_ownership = True
+            optimization = ExperimentalConfiguration(
+                recovery_mode=RECOVERY_MODES[0], compression_mode=COMPRESSION_MODES[0],
+                resource_mode=self.resource_mode, classification_mode=self.classification_mode,
+                evidence_mode=self.evidence_mode,
+            )
+            worker.configure_experiments(optimization)
+            publish(directory / "purity-runtime.json", dict(
+                schema="embsys.purity-runtime.v1",
+                source_type="FILE" if os.environ.get("EMBSYS_REPLAY_SOURCE")
+                            else "USB" if isinstance(source, int) else "RTSP",
+                requested_resolution=camera.get("resolution"),
+                calibration_size=REFERENCE_SIZE,
+                visualization=self.debug,
+                cpu_threads=1 if worker.resources.budgeted else self.tracker.ORT_THREADS,
+                gold_model=self.tracker.MODEL_PATH,
+                gold_input_size=self.tracker.IMGSZ,
+                gold_detection_confidence=self.tracker.CONF,
+                gold_contact_confidence=self.tracker.RUB_GOLD_CONF,
+                pickup_ownership_required_for_ambiguous_grips=self.evidence_mode == EVIDENCE_MODES[0],
+                identity_confirmation_required_for_ownership=True,
+                single_candidate_provisional=True,
+                optimization=optimization.manifest(),
+            ))
             worker.initialization.connect(lambda value: self.check_readiness())
             worker.set_recording_settings(
                 dict(
@@ -249,21 +309,17 @@ class PledgeAdapter:
                     worker.mode,
                     bool(getattr(worker.id_model, "ready", False)),
                 )
-                if key != self.identity_key:
-                    from services.identity import identity_snapshot
+                if key != self.identity_key and self.identity_checkpoint is None:
+                    from services.identity import identity_snapshot, publish_identity
 
-                    value = dict(
-                        testing=testing_snapshot(worker, Path(message["directory"])),
-                        identity=identity_snapshot(worker),
+                    monitor = getattr(worker, "continuous_monitor", None)
+                    directory = Path(message["directory"])
+                    self.identity_checkpoint = self.identity_writer.submit(
+                        publish_identity, directory, "tracking",
+                        testing_snapshot(worker, getattr(monitor, "directory", directory)),
+                        identity_snapshot(worker),
                     )
-                    publish(
-                        Path(message["directory"])
-                        / ("identity-" + str(self.identity_version) + ".json"),
-                        value,
-                    )
-                    publish(Path(message["directory"]) / "identity.json", value)
                     self.identity_key = key
-                    self.identity_version += 1
             if (
                 (not worker.running or aid in self.thread_done)
                 and camera_released(worker)
@@ -271,12 +327,14 @@ class PledgeAdapter:
             ):
                 try:
                     self.context = SurveillanceHandoff(
-                        worker, Path(message["directory"])
+                        worker, Path(message["directory"]), persist=False,
                     )
                 except Exception as exc:
                     self.failed(aid, "Identity snapshot failed: " + str(exc))
                 self.released.add(aid)
                 self.emit("released", aid)
+                if self.context is not None:
+                    self.identity_handoff = self.identity_writer.submit(self.context.persist)
         elif (
             (
                 (
@@ -293,9 +351,20 @@ class PledgeAdapter:
         # The original purity worker drains its original ContinuousMonitor before finished.
         if self.purity_message:
             previous_id = self.purity_message["attempt_id"]
-            if previous_id in self.thread_done and previous_id not in self.finished:
+            for field in ("identity_checkpoint", "identity_handoff"):
+                future = getattr(self, field)
+                if future is not None and future.done():
+                    self.identity_metrics(previous_id, future)
+                    setattr(self, field, None)
+            if (previous_id in self.released and previous_id in self.thread_done
+                    and previous_id not in self.finished):
                 if self.context is not None:
-                    self.context.finish()
+                    if self.identity_final is None:
+                        self.identity_final = self.identity_writer.submit(self.context.finish)
+                    if not self.identity_final.done():
+                        return
+                    self.identity_metrics(previous_id, self.identity_final)
+                    self.identity_final = None
                     result = dict(self.context.testing)
                     report = Path(result["directory"]) / "report.pdf"
                     if report.is_file():
@@ -323,6 +392,12 @@ class PledgeAdapter:
                 "packet_sealing", "INCOMPLETE"
             )
             self.publish_finished(message, result, status)
+
+    def identity_metrics(self, aid, future):
+        try:
+            self.emit("identity_snapshot", aid, **future.result())
+        except Exception as exc:
+            self.failed(aid, "Identity snapshot publication failed: " + str(exc))
 
     def publish_finished(self, message, result, status):
         aid = message["attempt_id"]
@@ -356,7 +431,8 @@ class PledgeAdapter:
 
     def busy(self):
         workers = [w for w in (self.worker, self.purity) if w is not None]
-        return any(
+        return any(job is not None for job in
+                   (self.identity_checkpoint, self.identity_handoff, self.identity_final)) or any(
             w.isRunning()
             or any(
                 getattr(w, name, None) is not None and getattr(w, name).is_alive()
@@ -379,6 +455,7 @@ class PledgeAdapter:
         if self.prepared.get("gold") is not None:
             self.prepared["gold"].close()
         self.prepared.clear()
+        self.identity_writer.shutdown(wait=False)
         return True
 
     def debug_frame(self):

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 from shared.camera.resolution import pixel_scale
+from shared.inference.resources import resource_slot
 
 from engines.sealing.hand_tracking import draw_hand
 from engines.purity.stone_geometry import box_iou
@@ -141,6 +142,7 @@ class Home:
     mask: np.ndarray
     empty_since: float | None = None
     confirmed_left: bool = False
+    departure_at: float | None = None
 
 
 class BoxRecordingTrigger:
@@ -267,6 +269,7 @@ class BoxRecordingTrigger:
                     confirmed_at=ts, provisional=False, ownership_reason=reason,
                     ownership_at=(observed_at if reason == 'recognized_gold_arrival'
                                   else pickup['departure_times'].get(owner, observed_at)),
+                    ownership_departures=self._observed_departures((owner,)),
                     ownership_evidence=dict(home_views=dict(views),
                         departed=sorted(pickup['departed']), recognized_arrivals=sorted(arrivals),
                         observed_at=observed_at),
@@ -295,7 +298,8 @@ class BoxRecordingTrigger:
         probe.update(last=source,count=probe['count']+1)
         if probe['count']<2 or source-probe['first']<RETURN_STABLE_S:return None
         released=dict(pickup_id=self.pickup['pickup_id'],activity_id=context.get('activity_id'),
-                      box=box,source_timestamp=source,evidence='VISIBLE_PLACEMENT_AFTER_GRIP_RELEASE')
+                      box=box,source_timestamp=source,evidence='VISIBLE_PLACEMENT_AFTER_GRIP_RELEASE',
+                      ownership_departures=self._observed_departures(self.pickup.get('ownership_candidates', ())))
         self.last_release=released
         self.pickup=None;self.latched=self.hold=None;self.gap_uncertainty=False
         return dict(event='activity_released',jewel_id=None,confirmed_at=ts,release=released)
@@ -407,6 +411,7 @@ class BoxRecordingTrigger:
             for home in self.homes.values():
                 home.empty_since = None
                 home.confirmed_left = False
+                home.departure_at = None
         x1, y1, x2, y2 = home_box
 
         def inside(point):
@@ -442,7 +447,10 @@ class BoxRecordingTrigger:
                 home.empty_since = None
             if view == 'gold':
                 home.confirmed_left = False
+                home.departure_at = None
             if home.empty_since is not None and observation_ts-home.empty_since + 1e-9 >= HOME_EMPTY_S:
+                if not home.confirmed_left:
+                    home.departure_at = home.empty_since
                 home.confirmed_left = True
             # Covered homes are provisional pickup candidates, as in the standalone.
             # A fresh jewel resting outside the work area cannot take this gesture.
@@ -474,7 +482,8 @@ class BoxRecordingTrigger:
         hands = []
         if self.hands is not None and self.hand_error is None:
             try:
-                hands = self.hands.detect(crop, timestamp_ms=round(ts*1000))
+                with resource_slot(self, 'grip_hand'):
+                    hands = self.hands.detect(crop, timestamp_ms=round(ts*1000))
             except Exception as exc:
                 self.hand_error = str(exc)
         for hand in hands:
@@ -632,8 +641,13 @@ class BoxRecordingTrigger:
                     previous_release=previous_release,
                     event='pickup', pickup_id=self.pickup['pickup_id'],
                     ownership_candidates=list(self.pickup['ownership_candidates']),
+                    ownership_departures=self._observed_departures(confirmed_ids),
                     candidate_ids=list(ids), timestamp=self.hold[1], confirmed_at=ts, box=list(box),
                     hand_selection=settings.get('hand', 'Any'), trigger_hands=list(held_labels),
                     provisional=not named, hand_model_error=self.hand_error,
                     localization_provisional=settings.get('localization_provisional',False),
                     temporal_verification='SPARSE_OBSERVATIONS' if self.gap_uncertainty else 'EXISTING_GRIP_WINDOW')
+
+    def _observed_departures(self, ids):
+        return {str(jid): self.homes[jid].departure_at for jid in ids
+                if jid in self.homes and self.homes[jid].departure_at is not None}

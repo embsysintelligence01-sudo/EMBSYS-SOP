@@ -50,6 +50,13 @@ class MaskEvidenceTests(unittest.TestCase):
     def candidate(self):
         return RubReference(Photos(),scene(),1,QUAD).after(Photos(),scene(mark=True),2,QUAD)
 
+    def test_known_acid_residue_cannot_verify_the_same_rubbing_location(self):
+        candidate = self.candidate()
+        cycle = {'previous_acid_mask': candidate['new_mask'].copy()}
+        with monitor_case() as (monitor, _):
+            state, _ = monitor._validate_rubbed_mark(cycle, candidate, scene(mark=True), QUAD, 2., None)
+        self.assertEqual('REJECTED_PREVIOUS_ACID_OVERLAP', state)
+
     def test_same_frame_cannot_confirm_persistence_and_no_contact_is_unverified(self):
         c=self.candidate()
         region=contact_region(contact(2),QUAD)
@@ -427,7 +434,8 @@ class RecoveryAndReportTests(unittest.TestCase):
                     self.assertEqual('CONTACT_NOT_VISIBLE',result['rubbing_contact_status'])
                     self.assertFalse(result['rubbing_verified'])
                     self.assertNotIn('rubbing_contact_box',result)
-                    self.assertEqual('contact_not_visible.png',Path(result['rub_image']).name)
+                    self.assertNotIn('rub_image',result)
+                    self.assertEqual('contact_not_visible.png',Path(result['rubbing_diagnostic_image']).name)
 
     def test_audit_outcome_never_promotes_weak_contact_or_missing_mask(self):
         r=dict(capture_complete=True,prediction=dict(prediction='non_gold',confidence=.9),

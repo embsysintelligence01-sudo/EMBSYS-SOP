@@ -64,6 +64,10 @@ def main():
 
             self.process = psutil.Process()
             self.process.cpu_percent()
+            from shared.camera.metrics import read_counters
+
+            self.read_counters = read_counters
+            self.swap_at_start = read_counters("/proc/vmstat", {"pswpin", "pswpout"})
 
         def emit(self, event, attempt_id, **data):
             if event == "released":
@@ -187,6 +191,12 @@ def main():
                         cpu_percent=self.process.cpu_percent(),
                         status=self.adapter.status,
                         analysis_fps=fps,
+                        memory_kib=self.read_counters("/proc/self/status", {"VmHWM", "VmSwap"}),
+                        swap_pages={
+                            name: value-self.swap_at_start[name]
+                            for name, value in self.read_counters("/proc/vmstat", {"pswpin", "pswpout"}).items()
+                            if name in self.swap_at_start
+                        },
                         camera_connected=bool(
                             getattr(grabber, "connected", camera.fd is not None)
                         ),

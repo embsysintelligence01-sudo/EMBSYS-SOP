@@ -1,6 +1,5 @@
 """Bounded recorded-frame analysis. No camera, UI events or live model ownership."""
-from shared.paths import PURITY_DATA, SEALING_DATA
-from model_registry import resolve_model
+from shared.paths import SEALING_DATA
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -349,8 +348,8 @@ class AnalysisEngine:
                     refined = None
                     try:
                         if self.acid_detector is None:
-                            from acid_test.onnx_detector import OnnxAcidDetector
-                            self.acid_detector = OnnxAcidDetector(resolve_model(PURITY_DATA/'acid.onnx'))
+                            from acid_test.runtime import load_acid_detector
+                            self.acid_detector = load_acid_detector()
                         detections,_ = self.acid_detector.predict(item['frame'],.30)
                         for detection in detections:
                             support = footprint(detection.bbox,item['quad'])>0

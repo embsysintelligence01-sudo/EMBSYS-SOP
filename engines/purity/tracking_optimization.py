@@ -18,11 +18,17 @@ import numpy as np
 from engines.purity.jewel_identity import (IdentityMatcher, superpixel_signature,
     signature_similarity, TOP_K_MEAN, W_EMB, SIG_SIDE, SIG_MIN_VALID_PX, jewel_pixel_mask)
 
+from shared.inference.resources import RESOURCE_MODES
+
 TRACKING_MODES=('Current Logic','SLIC Cache Optimization','Dynamic Active/Resting Tracking',
                 'Complete Optimized Tracking','Compare Mode')
 ACID_MODES=('Current Logic','Multi-Region Logic','Compare Only')
 from engines.purity.reaction_jobs import CLASSIFICATION_MODES
 from engines.purity.selective_recovery import RECOVERY_MODES, COMPRESSION_MODES
+
+
+EVIDENCE_MODES = ('Current Logic', 'Live First — Recovery After STOP',
+                  'Live Only — No Recorded Inference', 'Offline Compare')
 
 
 @dataclass(frozen=True)
@@ -33,6 +39,8 @@ class ExperimentalConfiguration:
     classification_mode: str='Current Logic'
     recovery_mode: str=RECOVERY_MODES[0]
     compression_mode: str=COMPRESSION_MODES[0]
+    resource_mode: str=RESOURCE_MODES[0]
+    evidence_mode: str=EVIDENCE_MODES[0]
 
     def __post_init__(self):
         if self.tracking_mode not in TRACKING_MODES:raise ValueError('Unknown tracking mode')
@@ -41,11 +49,14 @@ class ExperimentalConfiguration:
         if self.classification_mode not in CLASSIFICATION_MODES:raise ValueError('Unknown classification mode')
         if self.recovery_mode not in RECOVERY_MODES:raise ValueError('Unknown recovery mode')
         if self.compression_mode not in COMPRESSION_MODES:raise ValueError('Unknown compression mode')
+        if self.evidence_mode not in EVIDENCE_MODES:raise ValueError('Unknown evidence mode')
+        if self.resource_mode not in RESOURCE_MODES:raise ValueError('Unknown resource mode')
 
     def manifest(self):
         return dict(asdict(self),live_tracking_mode=(
             'Current Logic' if self.tracking_mode=='Compare Mode' else self.tracking_mode),
             comparison_execution='OFFLINE_SEQUENTIAL' if self.tracking_mode=='Compare Mode' else None,
+            live_resource_mode=RESOURCE_MODES[0] if self.resource_mode==RESOURCE_MODES[-1] else self.resource_mode,
             schema='purity_experimental_features_v1')
 
 
@@ -181,27 +192,32 @@ class StrategyMatcher(IdentityMatcher):
             self.strategy.fail(exc)
             return self.original.signature_scores(crop)
 
-    def scores(self,crop):
-        if not self.strategy.targeted:return super().scores(crop)
+    def scores(self,crop,*,signature_scores=None):
+        if not self.strategy.targeted:
+            return super().scores(crop,signature_scores=signature_scores)
         feat=self.extractor.features([crop]);sims,idx=self.index.search(feat,max(len(self.owner),1))
         sims,owners=sims[0],self.owner[idx[0]]
         emb={j:float(sims[owners==j][:TOP_K_MEAN].mean()) if np.any(owners==j) else 0. for j in self.labels}
         neg=sims[owners==-1];negative=float(neg[:TOP_K_MEAN].mean()) if len(neg) else 0.
-        q=self._signature(crop);sig={};values=[]
+        q=self._signature(crop) if signature_scores is None else None
+        sig={};values=[]
         # Bound signature similarity by 1 (plus float roundoff). A label is
         # skipped only when it provably cannot enter the best two scores.
         for j in sorted(self.labels,key=lambda j:emb[j],reverse=True):
             upper=W_EMB*emb[j]+(1-W_EMB)*(1+1e-6)
             if len(values)>=2 and upper<sorted(values,reverse=True)[1]-1e-7:
                 sig[j]=0.;self.strategy.profile.add('pruned');continue
-            sig[j]=max((signature_similarity(q,g) for g in self.sigs[j]),default=0.) if q is not None else 0.
+            if signature_scores is not None:
+                sig[j]=signature_scores[j]
+            else:
+                sig[j]=max((signature_similarity(q,g) for g in self.sigs[j]),default=0.) if q is not None else 0.
             values.append(W_EMB*emb[j]+(1-W_EMB)*sig[j])
         return {j:W_EMB*emb[j]+(1-W_EMB)*sig[j] for j in self.labels},emb,sig,negative
 
-    def predict(self,crop):
+    def predict(self,crop,*,signature_scores=None):
         if self.strategy.failure:return self.original.predict(crop)
         start=time.perf_counter();self.strategy.profile.add('identity')
-        try:return super().predict(crop)
+        try:return super().predict(crop,signature_scores=signature_scores)
         except Exception as exc:
             self.strategy.fail(exc)
             return self.original.predict(crop)

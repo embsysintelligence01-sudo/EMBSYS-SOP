@@ -223,6 +223,8 @@ def finalize_live_session(root, policy):
         raise ValueError('Automatic local cleanup is disabled by the storage policy')
     root = Path(root).resolve()
     with report_guard(root):
+        if any((root / 'classification-queue').glob('*.json')):
+            raise ArchiveReviewRequired('Material classification is still pending; originals retained')
         receipt_dir = root / '.simple-staging'
         receipt = receipt_dir / 'commit.json'
         if receipt.is_file():
@@ -327,8 +329,10 @@ class LiveRetention(threading.Thread):
                             return  # Durable job remains available for the next pass.
                         try:
                             self.emit('storage', status='ENCODING', message=f'Compressing saved evidence for J{jid}.')
-                            record=compact_test(root, path, self.policy,
-                                         self.journal.release_interval if root == self.root else None)
+                            resources = getattr(self, 'resources', None)
+                            with resources.measure('compression') if resources else nullcontext():
+                                record=compact_test(root, path, self.policy,
+                                             self.journal.release_interval if root == self.root else None)
                             if record.get('compression_metrics'):
                                 try:
                                     pending=sum(json.loads(p.read_text()).get('status') not in ('CLEANED','REVIEW_REQUIRED')
@@ -368,9 +372,11 @@ class LiveRetention(threading.Thread):
                         # A killed idle session can close automatically once every
                         # test is published. Any unfinished test/spool keeps its raw
                         # footage intact for recovery rather than guessing coverage.
-                        pending_raw = any(root.glob('test_*'))
+                        pending_raw = (any(root.glob('test_*'))
+                                       or any((root/'pending_review'/'unassigned_pickups').glob('*/manifest.json')))
                         spool = root / 'deferred_recovery'
-                        pending_spool = spool.is_dir() and any(spool.iterdir())
+                        pending_spool = (spool.is_dir() and any(spool.iterdir())) or any(
+                            (root / 'classification-queue').glob('*.json'))
                         data = json.loads((root / 'session.json').read_text())
                         records = compact_records(root, data['tests'])
                         if (not pending_raw and not pending_spool and records

@@ -7,6 +7,9 @@ single lazy IMAGE model never opens a camera or changes jewel tracking.
 from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 import threading
+import time
+from contextvars import copy_context
+from shared.inference.resources import resource_slot
 import cv2
 import numpy as np
 from engines.purity.acid_freshness import normalized
@@ -71,13 +74,17 @@ class BaselineHandChecks:
         if self.closed:return None
         cached=self.requests.get(key)
         if cached is not None:return cached
+        from shared.inference.resources import recorded_inference_disabled
+        if recorded_inference_disabled(self):
+            return None
         if self.closed or not self.slots.acquire(blocking=False):
             return None
         # The immutable camera frame stays referenced only until this bounded
         # job finishes; alternative buffers retain small normalized images.
         try:
             future = self.pool.submit(
-                self._observe, frame, np.asarray(quad).copy(), timestamp
+                copy_context().run, self._observe, frame, np.asarray(quad).copy(), timestamp,
+                time.monotonic()
             )
         except Exception:
             self.slots.release()
@@ -88,8 +95,11 @@ class BaselineHandChecks:
             self.requests.pop(next(iter(self.requests)))
         return future
 
-    def _observe(self, frame, quad, timestamp):
+    def _observe(self, frame, quad, timestamp, queued_at=None):
         try:
+            resources = getattr(self, 'resources', None)
+            if resources is not None and queued_at is not None:
+                resources.note_baseline_hand_queue(time.monotonic() - queued_at)
             if self.error:
                 return dict(status="UNAVAILABLE", timestamp=timestamp, error=self.error)
             if self.model is None:
@@ -97,7 +107,8 @@ class BaselineHandChecks:
             key=(timestamp,tuple(frame.shape))
             hands = self.source_hands.get(key)
             if hands is None:
-                hands = tuple(self.model.detect(frame))
+                with resource_slot(self, 'baseline_hand'):
+                    hands = tuple(self.model.detect(frame))
                 self.source_hands[key]=hands
                 while len(self.source_hands)>96:
                     self.source_hands.popitem(last=False)

@@ -29,8 +29,12 @@ class InferenceDispatcher:
     def submit(self, kind, source, kwargs, expires_at=None):
         future = Future()
         with self.condition:
-            while len(self.pending) >= 2 and not self.closed:
-                self.condition.wait()
+            # Reserve a pending slot for bench inference even when several
+            # recorded or still-image callers arrive together.
+            self.condition.wait_for(lambda: self.closed or (
+                len(self.pending) < 2 and
+                (kind == 'bench' or not any(item[0] != 'bench' for item in self.pending))
+            ))
             if self.closed:
                 raise RuntimeError('Gold inference is stopped')
             self.pending.append((kind, source, kwargs, expires_at, future))

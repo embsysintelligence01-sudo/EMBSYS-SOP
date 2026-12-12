@@ -73,13 +73,18 @@ def superpixel_signature(img, k=SIG_CLUSTERS):
     slic.iterate(4)
     labels = slic.getLabels()
     feats, weights = [], []
-    labf = lab.astype(np.float32)
-    for sp in range(int(labels.max()) + 1):
-        m = (labels == sp) & valid
-        n = int(m.sum())
-        if n < 6 or n < 0.5 * int((labels == sp).sum()):
-            continue  # mostly bench / skin / stone: not the jewel
-        px = labf[m]
+    flat_labels = labels.ravel()
+    total_counts = np.bincount(flat_labels)
+    jewel_labels = flat_labels[valid.ravel()]
+    jewel_counts = np.bincount(jewel_labels, minlength=len(total_counts))
+    # Keep pixels in their original order within each label so the feature
+    # reductions have the same input as the per-label masks.
+    grouped_pixels = lab[valid][np.argsort(jewel_labels, kind="stable")].astype(np.float32)
+    offsets = np.concatenate(([0], np.cumsum(jewel_counts)))
+    valid_labels = np.flatnonzero((jewel_counts >= 6) & (2 * jewel_counts >= total_counts))
+    for sp in valid_labels:
+        n = jewel_counts[sp]
+        px = grouped_pixels[offsets[sp]:offsets[sp + 1]]
         feats.append([px[:, 0].mean(), px[:, 1].mean(), px[:, 2].mean(), px[:, 0].std()])
         weights.append(n)
     if not feats:
@@ -239,7 +244,7 @@ class IdentityMatcher:
         return right / max(answered, 1)
 
     # ---- query ----
-    def scores(self, crop):
+    def scores(self, crop, *, signature_scores=None):
         """{jewel id: fused score}, {id: embedding score}, {id: signature score}, best "not a jewel" similarity."""
         feat = self.extractor.features([crop])
         sims, idx = self.index.search(feat, max(len(self.owner), 1))
@@ -250,7 +255,7 @@ class IdentityMatcher:
             emb[jid] = float(s.mean()) if len(s) else 0.0
         neg = sims[owners == -1]
         neg_best = float(neg[:TOP_K_MEAN].mean()) if len(neg) else 0.0
-        sig = self.signature_scores(crop)
+        sig = self.signature_scores(crop) if signature_scores is None else signature_scores
         fused = {j: W_EMB * emb[j] + (1 - W_EMB) * sig[j] for j in self.labels}
         return fused, emb, sig, neg_best
 
@@ -260,10 +265,11 @@ class IdentityMatcher:
         return {j: (max(signature_similarity(q, g) for g in self.sigs[j]) if q is not None and self.sigs[j] else 0.0)
                 for j in self.labels}
 
-    def decide(self, crop):
+    def decide(self, crop, *, signature_scores=None):
         """(verdict, jewel id or None, confidence, details). verdict: "jewel" (confident), "not_jewel" (the bench /
         stone patches fit better than any jewel), or "ambiguous" (no answer: keep what you had)."""
-        fused, emb, sig, neg = self.scores(crop)
+        fused, emb, sig, neg = (self.scores(crop) if signature_scores is None else
+                                self.scores(crop, signature_scores=signature_scores))
         order = sorted(fused, key=fused.get, reverse=True)
         best = order[0]
         second = fused[order[1]] if len(order) > 1 else 0.0
@@ -279,9 +285,10 @@ class IdentityMatcher:
     def _conf(margin, floor):
         return float(0.6 + 0.39 * np.clip((margin - floor) / FULL_MARGIN, 0.0, 1.0))
 
-    def predict(self, crop):
+    def predict(self, crop, *, signature_scores=None):
         """Same answer shape as JewelIdModel: (jewel id, p), (None, p) for "not a jewel", (None, 0.0) when not sure."""
         if not self.ready or crop is None or crop.size == 0:
             return None, 0.0
-        verdict, jid, p, self.last = self.decide(crop)
+        verdict, jid, p, self.last = (self.decide(crop) if signature_scores is None else
+                                      self.decide(crop, signature_scores=signature_scores))
         return (jid, p) if verdict == "jewel" else (None, p if verdict == "not_jewel" else 0.0)

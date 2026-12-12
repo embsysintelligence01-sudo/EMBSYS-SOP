@@ -14,6 +14,7 @@ from reportlab.lib.pagesizes import A4
 import cv2
 from PIL import Image
 from engines.purity.result_status import material_result_text
+from shared.evidence.rubbing_display import rubbing_contact, rubbed_mark
 
 NAVY=HexColor('#0c1c2b');TEAL=HexColor('#008b8b');INK=HexColor('#243546')
 PALE=HexColor('#f3f6f9');BORDER=HexColor('#d9e2ea');AMBER=HexColor('#a7600a')
@@ -54,12 +55,22 @@ def recording_photo(r, by_id):
 
 def jewel_summary_groups(tests):
     """One summary per jewel; retain every original cycle in the evidence pages."""
+    def pickup_id(record):
+        return (record.get('recording_trigger') or {}).get('pickup_id')
+
+    resolved = {pickup_id(record): record['jewel_id'] for record in tests
+                if pickup_id(record) and record.get('jewel_id') is not None}
     groups = {}
     for index, record in enumerate(tests):
         jid = record.get('jewel_id')
-        if jid is None and record.get('recording_assignment') == 'PROVISIONAL':
-            jid = record.get('recording_candidate_id')
-        key = ('jewel', jid) if jid is not None else ('unassigned', index)
+        episode = pickup_id(record)
+        if jid is None:
+            if episode:
+                jid = resolved.get(episode)
+            elif record.get('recording_assignment') == 'PROVISIONAL':
+                jid = record.get('recording_candidate_id')
+        key = ('jewel', jid) if jid is not None else (
+            ('pickup', episode) if episode else ('unassigned', index))
         groups.setdefault(key, []).append(record)
     result = []
     for attempts in groups.values():
@@ -90,6 +101,10 @@ def event_rows(r):
     if confirmation:
         rows.append(['Recording identity confirmed',when(confirmation.get('confirmed_at')),'-',
                      recording_label(r),'Original provisional pickup retained; same recording continued'])
+    for continuation in r.get('pickup_continuity') or ():
+        rows.append(['Verified regrip',when(continuation.get('ownership_at')),
+                     when(continuation.get('confirmed_at')),'Same test',
+                     f"Grip {continuation['previous_pickup_id']} to {continuation['pickup_id']} shares an observed home departure"])
     if r.get('recording_assignment')=='PROVISIONAL':
         rows.append(['Recording association','-','-','Provisional',
                      recording_label(r)+'; confirmed jewel identity remains unassigned'])
@@ -146,10 +161,11 @@ def event_rows(r):
 
 
 def render_report(path,directory,jewels,tests,recording_problems,prediction_text,asset_resolver=None,simple_output=False):
-    # Preserve unlinked recordings in session.json and on disk; the named-jewel
-    # PDF includes only confirmed IDs and explicit single-candidate links.
+    # Unassigned pickups remain in the evidence archive and session manifest.
     tests = [r for r in tests if r.get('jewel_id') is not None or
              (r.get('recording_assignment') == 'PROVISIONAL' and r.get('recording_candidate_id') is not None)]
+    recording_problems = [p for p in recording_problems
+                          if p.get('recording_assignment') != 'UNASSIGNED' and not p.get('provisional_clip')]
     directory=Path(directory).resolve()
     resolve=asset_resolver or (lambda p:Path(p) if Path(p).is_absolute() else directory/Path(p))
     c=canvas.Canvas(str(path),pagesize=A4)
@@ -258,12 +274,13 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         else:
             text(x+8,y+16,label+' unavailable',7,AMBER)
     header('Gold Loan SOP | Session Audit','Actual session evidence | Material prediction and process verification are separate')
-    completed=sum(bool(r.get('capture_complete') or (r.get('acid_visual_evidence') or {}).get('fallback_fields')) for r in tests)
+    confirmed_tests=[r for r in tests if r.get('jewel_id') is not None]
+    completed=sum(r.get('acid_onset') is not None for r in confirmed_tests)
     has_multi=any((r.get('multi_region') or {}).get('mode')=='Multi-Region Logic' for r in tests)
     applications=sum((r['multi_region']['acid_application_count']
                       if (r.get('multi_region') or {}).get('mode')=='Multi-Region Logic'
-                      else int(r.get('acid_onset') is not None)) for r in tests)
-    summary=[('JEWELS',len(jewels)),('TEST CYCLES',len(tests)),
+                      else int(r.get('acid_onset') is not None)) for r in confirmed_tests)
+    summary=[('JEWELS',len(jewels)),('CONFIRMED TEST CYCLES',len(confirmed_tests)),
              ('VERIFIED ACID TESTS',applications) if has_multi else ('ACID CAPTURES',completed)]
     card_width=(W-56-20)/3
     for i,(label,value) in enumerate(summary):
@@ -271,16 +288,17 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
     by_id={j['id']:j for j in jewels}
     text(28,212,'JEWEL-LEVEL OUTCOMES',10,INK,True)
     y=232
-    for r, other_attempts in jewel_summary_groups(tests):
+    history = [r for r in tests if r.get('jewel_id') is None]
+    for r, other_attempts in jewel_summary_groups(confirmed_tests):
+        history.extend(other_attempts)
         card_height = 126 if other_attempts else 100
         if y+card_height>H-50:
             footer();header('Session Audit | Continued','Jewel-level outcomes');y=132
         jid=recording_label(r)
         box(28,y,W-56,card_height,PALE)
-        provisional=r.get('recording_assignment')=='PROVISIONAL'
-        text(40,y+19,f"J{r['recording_candidate_id']}?" if provisional else jid,12,TEAL,True)
+        text(40,y+19,jid,12,TEAL,True)
         picture(recording_photo(r,by_id),76,y+7,48,47,'No photo')
-        text(135,y+19,audit_outcome(r)+(' | PROVISIONAL RECORDING' if provisional else ''),9 if provisional else 10,INK,True)
+        text(135,y+19,audit_outcome(r),10,INK,True)
         multi=r.get('multi_region')
         material=('Multi-region: '+multi['result_status'] if multi and multi['mode']=='Multi-Region Logic'
                   else 'Acid model: '+material_result_text(r,prediction_text))
@@ -292,12 +310,9 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         if r.get('compact_report'):
             link('Open full jewel report',r['compact_report'],135,y+79,width=145)
         if other_attempts:
-            provisional_count=sum(a.get('recording_assignment')=='PROVISIONAL' for a in other_attempts)
-            shown='Latest confirmed attempt' if r.get('jewel_id') is not None else 'Latest provisional attempt'
-            text(40,y+108,f'{shown} shown; other attempts: {len(other_attempts)} '
-                 f'({provisional_count} provisional). See evidence history.',7,AMBER)
+            text(40,y+108,f'Latest confirmed attempt shown. Earlier attempts in evidence history: {len(other_attempts)}.',7,AMBER)
         y+=card_height+10
-    if not tests:lines(28,y,'No jewellery test cycle was established.' if simple_output else 'No jewellery test cycle was established. Session frames and tracked jewel visibility are preserved.',90)
+    if not confirmed_tests:lines(28,y,'No confirmed jewellery test cycle was established.',90)
     y=max(y+15,580)
     if y>H-100:
         footer();header('Session Audit | Evidence legend','Read predictions and evidence quality independently');y=138
@@ -305,6 +320,14 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
     lines(28,y+48,'Unverified, rejected and missing evidence never becomes a confirmed SOP pass. Model output is a prediction; it is not physical ground truth.',100,size=9)
     if not simple_output:link('Open session manifest',directory/'session.json',28,H-45)
     footer()
+    if history:
+        header('Evidence history','Provisional identities and earlier confirmed attempts')
+        audit_table(['Recording','Attempt','Start','Identity / outcome'],[
+            [recording_label(r),r.get('cycle_id','Not recorded'),when(r.get('started')),
+             ('Identity unconfirmed' if r.get('jewel_id') is None else 'Earlier confirmed attempt')
+             +' / '+audit_outcome(r)] for r in sorted(history,key=lambda r:r.get('started') or 0)],
+            [135,120,75,W-386],130,'Retained recordings')
+        footer()
     for r in tests:
         if r.get('compact_report'):continue  # Full evidence is embedded in its immutable jewel PDF.
         if (r.get('multi_region') or {}).get('mode')=='Multi-Region Logic':continue
@@ -321,22 +344,25 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
             text(105,169,'Acid model: '+prediction_text(r['prediction']),11,TEAL,True)
         else:
             lines(105,169,material_result_text(r,prediction_text),width=85,size=9,limit=2)
-        verified_contact=r.get('rubbing_verified',False)
+        contact_photo,contact_at,contact_note,verified_contact=rubbing_contact(r)
         target=r.get('acid_target_status')
         acid=('OVERLAPPING' if target=='ACID_OVERLAPS_NEW_RUB' else 'PARTIAL OVERLAP' if target=='ACID_PARTIALLY_OVERLAPS_NEW_RUB' else 'DIFFERENT LOCATION' if target=='ACID_AT_DIFFERENT_LOCATION' else 'COMPARISON UNAVAILABLE' if r.get('acid_onset') is not None else 'NOT CONFIRMED')
         visual=r.get('acid_visual_evidence') or {}
         if visual.get('fallback_fields') and r.get('acid_onset') is None:acid='DETECTED - UNVERIFIED'
-        contact_caption=when(r.get('rub_timestamp'))+' | '+r.get('rubbing_contact_reason','Contact unavailable')
-        mask_caption=when(r.get('mask_timestamp',r.get('candidate_mask_timestamp',r.get('mask_completed_at'))))+' | '+r.get('mask_reason','New mask unavailable')
-        panel(28,196,264,235,'01 / Rubbing contact',r.get('rub_image'),contact_caption,
+        contact_caption=when(contact_at)+' | '+contact_note
+        mask_photo,mask_at,mask_note,verified_mask=rubbed_mark(r)
+        mask_caption=when(mask_at)+' | '+mask_note
+        panel(28,196,264,235,'01 / Rubbing contact',contact_photo,contact_caption,
               status='VERIFIED' if verified_contact else 'UNVERIFIED',verified=verified_contact)
-        verified_mask=r.get('mask_evidence_status')=='VERIFIED'
-        if not r.get('mask_image') and r.get('clear_stone_image'):
-            mask_caption=when(r.get('clear_stone_timestamp'))+' | Stone after hand clearance. Rub mark not confirmed.'
-        panel(304,196,264,235,'02 / New rubbed-mark detection',r.get('mask_image') or r.get('clear_stone_image') or r.get('candidate_mask_image'),mask_caption,
+        panel(304,196,264,235,'02 / New rubbed-mark detection',mask_photo,mask_caption,
               status='VERIFIED' if verified_mask else 'NOT VERIFIED',verified=verified_mask)
         mask_caption+=' | '+str(r.get('rub_evidence_source',r.get('evidence_source','LIVE / RECORDED MODEL')))
-        acid_caption=when(r.get('acid_placement_timestamp',r.get('acid_onset')))+' | '+(target or 'Fresh application not established')
+        fresh=r.get('fresh_application_status') in ('VERIFIED','FRESH_APPLICATION_VERIFIED')
+        acid_caption=when(r.get('acid_placement_timestamp',r.get('acid_onset')))+' | '+(
+            'Fresh application verified' if fresh else 'Fresh application not established')
+        if (r.get('previous_acid_state') or {}).get('status')=='PREVIOUS_ACID_VISIBLE':
+            acid_caption+=' | Existing residue observed'
+        if target:acid_caption+=' | '+target
         acid_caption+=' | '+str(r.get('acid_evidence_source',r.get('evidence_source','LIVE / RECORDED MODEL')))
         if visual.get('fallback_fields'):
             acid_caption+=' | Detector confidence '+format(visual.get('detector_confidence') or 0,'.1%')+'; visual capture unverified'
@@ -390,13 +416,20 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         # Rubbing photos do not depend on an acid candidate, classification,
         # or the presence of a complete before/after reference pair.
         context=r.get('rubbing_evidence') or {}
+        observations=dict(r)
+        if r.get('mask_evidence_status')=='VERIFIED' and not r.get('mask_image'):
+            observations.update(mask_image=context.get('after_image'),mask_timestamp=context.get('after_at'))
+        if r.get('rubbing_verified') and not r.get('rub_image'):
+            observations.update(rub_image=context.get('contact_image'),rub_timestamp=context.get('contact_at'))
         header(jid+' | Rubbing Overview','Rubbing/contact evidence is independent of acid detection')
         panel(28,130,264,240,'Reference observation',context.get('reference_image'),
               when(context.get('reference_at'))+' | '+context.get('reference_status','REFERENCE_UNAVAILABLE'))
-        panel(304,130,264,240,'After-rubbing observation',context.get('after_image'),
-              when(context.get('after_at'))+' | '+context.get('mask_status',r.get('mask_evidence_status','UNVERIFIED')))
-        panel(28,392,540,245,'Jewellery contact observation',context.get('contact_image'),
-              when(context.get('contact_at'))+' | '+context.get('contact_status',r.get('rubbing_contact_status','NOT_CONFIRMED')))
+        mark,mark_at,mark_note,mark_verified=rubbed_mark(observations)
+        contact,contact_at,contact_note,contact_verified=rubbing_contact(observations)
+        panel(304,130,264,240,'After-rubbing observation',mark,
+              when(mark_at)+' | '+mark_note, status='VERIFIED' if mark_verified else 'NOT VERIFIED',verified=mark_verified)
+        panel(28,392,540,245,'Jewellery contact observation',contact,
+              when(contact_at)+' | '+contact_note,status='VERIFIED' if contact_verified else 'UNVERIFIED',verified=contact_verified)
         lines(28,670,'Distinct rubbed locations: '+str(multi['rubbed_region_count'])+
               '. This is not the number of rubbing strokes. Acid tests: '+str(multi['acid_application_count'])+'.',105,size=9)
         lines(28,708,'Missing pictures are evidence gaps. Rubbing may be observed even when acid is not detected. '
@@ -409,12 +442,14 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
                    'Distinct location | '+rub.get('verification','UNVERIFIED'))
             panel(28,130,264,238,'Before rubbing',evidence.get('before_image'),
                   when(evidence.get('before_at'))+' | Pre-contact reference only')
-            panel(304,130,264,238,'Observed rubbing mark',evidence.get('after_image'),
-                  when(evidence.get('after_at'))+' | '+evidence.get('source','SOURCE_UNAVAILABLE'))
-            panel(28,390,264,238,'Location on the stone',evidence.get('location_image'),
-                  'Magenta outline: detector-supported location')
-            panel(304,390,264,238,'Region support mask',evidence.get('mask_image'),
-                  'Region support; not a chemical or jewellery boundary')
+            mark_verified=rub.get('verification')=='VERIFIED' and not evidence.get('after_acid_candidate')
+            panel(304,130,264,238,'Observed rubbing mark',evidence.get('after_image') if mark_verified else None,
+                  when(evidence.get('after_at'))+' | '+evidence.get('source','SOURCE_UNAVAILABLE')
+                  if mark_verified else 'Rubbed mark not confirmed')
+            panel(28,390,264,238,'Location on the stone',evidence.get('location_image') if mark_verified else None,
+                  'Magenta outline: detector-supported location' if mark_verified else 'Rubbed mark not confirmed')
+            panel(304,390,264,238,'Region support mask',evidence.get('mask_image') if mark_verified else None,
+                  'Region support for verified rubbed mark' if mark_verified else 'Rubbed mark not confirmed')
             lines(28,665,'First observed: '+when(rub['created_at'])+' | Last observed: '+when(rub['last_seen'])+
                   ' | Model observations: '+str(rub.get('observations','unavailable')),105,size=9)
             notes=list(evidence.get('missing',[]))+list(evidence.get('errors',[]))
@@ -475,6 +510,9 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
             details.append(key.replace('_',' ').capitalize()+': '+
                 ('See per-region / per-acid-test evidence pages' if regional_time else when(r.get(key))))
         details.append('Rub source frame: '+str(r.get('rub_source_frame','Not captured')))
+        if r.get('rubbing_diagnostic_image'):
+            details.append('Diagnostic stone frame at '+when(r.get('rubbing_diagnostic_timestamp'))
+                           +' | No rubbing contact established by this frame')
         details.append('Acid source frame: '+str(r.get('acid_source_frame','Not captured')))
         if r.get('acid_area_status'):details.append('Acid area: '+r['acid_area_status']+'; model-supported visual estimate, not a chemical boundary.')
         if r.get('acid_detector_model'):
@@ -516,8 +554,5 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         for p in recording_problems:
             if y>H-90:footer();header('Recording Exceptions | Continued','Capture audit');y=135
             y=lines(28,y,f"{p['reason']}: {p['end']-p['start']:.2f} s, {p['count']} observations.",104)+10
-            if p.get('provisional_clip',{}):
-                link('Unverified pickup video (not a confirmed test)',p['provisional_clip'].get('path'),28,y)
-                y+=20
         footer()
     c.save()

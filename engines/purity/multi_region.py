@@ -4,6 +4,7 @@ No camera, writer, model, identity or pickup ownership lives in this module.
 Ambiguous spreading/residue is evidence, never proof of another dose.
 """
 from collections import deque
+import time
 import cv2
 import numpy as np
 from engines.purity.baseline_capture import lock_baseline
@@ -509,7 +510,7 @@ class MultiRegionSession:
             rubbing_activity=self.rubbing_activity.snapshot(self.regions),
             untested_rub_ids=untested,result_status=status)
 
-    def classify(self, journal, classifier, picture, directory):
+    def classify(self, journal, classifier, picture, directory, *, defer=None, infer=None, resources=None):
         """Use original aligned camera crops and the existing temporal runtime."""
         from engines.purity.classification_crop import extract_crop
         from acid_test.flow import pad_bbox
@@ -552,6 +553,7 @@ class MultiRegionSession:
             source_quad = test['source_quad']
             support = acid_roi_support(footprint(detector_box,source_quad))
             stages=[];times=[];rejected=[]
+            decode_ms = decode_cpu_ms = 0.0
             baseline_end=min(test['baseline_at']+2,test['candidate_at'],onset)
             test['classification_baseline_window']=[test['baseline_at'],baseline_end]
             test['classification_application_window']=[baseline_end,onset]
@@ -567,7 +569,10 @@ class MultiRegionSession:
                     hands=np.unpackbits(np.frombuffer(sample['hands'],np.uint8)).reshape(256,256)>0
                     if hands[support].mean()>.2:
                         rejected.append(dict(timestamp=ts,reason='HAND_OVER_REGION'));continue
-                    frame=journal.read(entry)
+                    read_started, read_cpu = time.perf_counter(), time.thread_time()
+                    frame = journal.read(entry)
+                    decode_ms += (time.perf_counter() - read_started) * 1000
+                    decode_cpu_ms += (time.thread_time() - read_cpu) * 1000
                     if frame is None:
                         rejected.append(dict(timestamp=ts,reason='FRAME_UNAVAILABLE'));continue
                     image=normalized(frame,sample['quad'])
@@ -588,6 +593,7 @@ class MultiRegionSession:
                 application.append(test['application_crop'].copy())
                 times[1].append(onset)
             test['frame_counts']=dict(baseline=len(baseline),application=len(application),reaction=len(reaction))
+            test.update(classification_decode_ms=decode_ms, classification_decode_caller_cpu_ms=decode_cpu_ms)
             test['rejected_frames']=rejected
             rt=times[2];gaps=np.diff(rt)
             if not rt or len(rt)<10 or rt[0]-onset>.35 or onset+5-rt[-1]>.35 or max(gaps,default=0)>.6:
@@ -599,9 +605,23 @@ class MultiRegionSession:
             if blockers:
                 test['classification_status']='UNAVAILABLE';continue
             try:
-                test['prediction']=classifier.predict(baseline,application,reaction)
-                test['classification_status']='COMPLETE'
-                test['state']='DONE'
+                if callable(getattr(type(classifier), 'predict_prepared', None)):
+                    started = time.perf_counter()
+                    triplet = classifier.prepare(*stages)
+                    summary_ms = (time.perf_counter() - started) * 1000
+                    if defer is not None:
+                        defer.append((test['acid_test_id'], triplet, summary_ms))
+                    elif infer is not None:
+                        test['prediction'] = infer(triplet, summary_ms)
+                    else:
+                        test['prediction'] = classifier.predict_prepared(triplet, summary_ms=summary_ms, resources=resources)
+                else:
+                    test['prediction'] = classifier.predict(*stages)
+                if defer is not None:
+                    test['classification_status'] = 'PENDING_CLASSIFICATION'
+                else:
+                    test['classification_status'] = 'COMPLETE'
+                    test['state'] = 'DONE'
                 for name,frames in zip(('baseline','application','reaction'),stages):
                     test[name+'_image']=picture(directory,test['acid_test_id']+'_'+name,frames[-1])
             except Exception as exc:

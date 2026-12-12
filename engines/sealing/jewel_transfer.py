@@ -6,7 +6,7 @@ from surveillance import identity_status
 import cv2
 import numpy as np
 import jewel_tracker_5 as original
-from int8_models import OpenVINOYolo
+from int8_models import JEWEL_MODEL, OpenVINOYolo
 from continuous_testing import visibility, choose_hand_jewel, PICKUP_STATES, HAND
 from .strip_verification import Pickup, INSIDE, PICKED, UNVERIFIED, INTERACTING
 from .transfer import TransferFollower
@@ -15,7 +15,7 @@ from shared.camera.resolution import pixel_scale
 
 class GoldPredictor:
     def __init__(self, backend=None):
-        self.model = backend if backend is not None else OpenVINOYolo(original.MODEL_PATH)
+        self.model = backend if backend is not None else OpenVINOYolo(JEWEL_MODEL)
 
     def predict(self, frame, **kwargs):
         kwargs.pop("_live_job", None)

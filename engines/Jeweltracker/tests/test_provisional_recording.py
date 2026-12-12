@@ -136,6 +136,14 @@ class RecordingAssignmentTests(unittest.TestCase):
                     m._select_box_cycle(dict(snap(101),box_settings={}))
                 finish.assert_called_once()
 
+    def test_pdf_keeps_independent_pickup_episodes_with_same_candidate_visible(self):
+        old = dict(jewel_id=None, recording_candidate_id=2, recording_assignment='PROVISIONAL',
+                   recording_trigger=dict(pickup_id='first'), started=100)
+        later = dict(old, recording_trigger=dict(pickup_id='second'), started=101)
+        self.assertEqual([(old,[]),(later,[])],jewel_summary_groups([old,later]))
+        resolved = dict(later, jewel_id=3, started=102)
+        self.assertEqual([(old,[]),(resolved,[later])],jewel_summary_groups([old,later,resolved]))
+
     def test_pdf_groups_candidate_history_without_discarding_attempts(self):
         candidate=dict(jewel_id=None,recording_candidate_id=2,recording_assignment='PROVISIONAL',
                        started=100,finished=101)
@@ -151,7 +159,7 @@ class RecordingAssignmentTests(unittest.TestCase):
             strings=[call.args[2] for call in canvas.drawString.call_args_list]
             self.assertEqual(1,strings.count('J2'))
             self.assertNotIn('J2?',strings)
-            self.assertTrue(any('other attempts: 1 (1 provisional)' in s for s in strings))
+            self.assertIn('Evidence history',strings)
             self.assertTrue(any('J2 (provisional recording) | Rubbing' in s for s in strings))
             self.assertEqual(3,len(records))
             self.assertFalse(any('Unassigned |' in s for s in strings))
@@ -165,7 +173,7 @@ class RecordingAssignmentTests(unittest.TestCase):
             with patch('audit_report.canvas.Canvas',return_value=canvas):
                 render_report(output,root,[dict(id=1)],[record],[],lambda p:'Unavailable')
             strings=[call.args[2] for call in canvas.drawString.call_args_list]
-            self.assertTrue(any('PROVISIONAL RECORDING' in text for text in strings))
+            self.assertIn('Evidence history',strings)
             self.assertTrue(any('J1 (provisional recording)' in text for text in strings))
             self.assertIn(clip.as_uri(),[call.args[0] for call in canvas.linkURL.call_args_list])
             self.assertIsNone(record['jewel_id'])

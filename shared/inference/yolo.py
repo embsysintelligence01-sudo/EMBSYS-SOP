@@ -1,4 +1,5 @@
 """Bounded OpenVINO execution for the supplied jewellery and mark exports."""
+from shared.inference.resources import openvino_cpu_config
 from model_registry import model_path, resolve_model
 from pathlib import Path
 import threading
@@ -40,10 +41,7 @@ class OpenVINOYolo:
         self.quantized = any(op.get_type_name() == 'FakeQuantize' for op in model.get_ops())
         if not self.quantized:
             raise ValueError(f'Expected the supplied quantized INT8 model: {self.path}')
-        self.compiled = core.compile_model(model, 'CPU', {
-            'PERFORMANCE_HINT': 'LATENCY', 'INFERENCE_NUM_THREADS': 2,
-            'NUM_STREAMS': 1, 'ENABLE_CPU_PINNING': False,
-        })
+        self.compiled = core.compile_model(model, 'CPU', openvino_cpu_config())
         self.outputs = list(self.compiled.outputs)
         self.letterbox = LetterBox((imgsz, imgsz), auto=False)
         self.lock = threading.Lock()

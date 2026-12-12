@@ -1,13 +1,12 @@
 """UI-independent two-START adapter for the existing PacketStage handoff rules."""
 
-import copy
 import threading
 from pathlib import Path
-from services.evidence import publish
+from services.identity import identity_snapshot, load_historical_testing, publish_identity
 
 
 class SurveillanceHandoff:
-    def __init__(self, worker, directory):
+    def __init__(self, worker, directory, *, persist=True):
         from engines.purity.packet_handoff import camera_released, testing_snapshot
 
         if not camera_released(worker):
@@ -23,41 +22,28 @@ class SurveillanceHandoff:
         }
         self.identity_at_handoff = dict(worker.packet_identity_statuses)
         self.directory = Path(directory)
-        self.persist()
+        self.snapshot = identity_snapshot(worker)
+        if persist:
+            self.persist()
 
     def persist(self):
-        # Keep evidence plus identity features/positions separately; no executable pickle.
-        from services.identity import identity_snapshot
-
-        value = dict(testing=self.testing, identity=identity_snapshot(self.worker))
-        publish(
-            self.directory
-            / (
-                "identity-final.json"
-                if self.ready.is_set()
-                else "identity-handoff.json"
-            ),
-            value,
-        )
-        publish(self.directory / "identity.json", value)
+        return publish_identity(self.directory, "handoff", self.testing, self.snapshot)
 
     def finish(self):
         from engines.purity.packet_handoff import testing_snapshot
 
-        with self.lock:
+        try:
             value = testing_snapshot(self.worker, self.testing["directory"], final=True)
-            for jewel in value["jewels"]:
-                jewel["identity_status"] = self.identity_at_handoff.get(
-                    jewel["id"], "UNASSIGNED"
-                )
-            value["identity_status"] = self.testing["identity_status"]
-            self.testing.update(value)
-            from services.identity import identity_snapshot
-
-            final = dict(testing=self.testing, identity=identity_snapshot(self.worker))
-            publish(self.directory / "identity-final.json", final)
-            publish(self.directory / "identity.json", final)
-        self.ready.set()
+            with self.lock:
+                for jewel in value["jewels"]:
+                    jewel["identity_status"] = self.identity_at_handoff.get(
+                        jewel["id"], "UNASSIGNED"
+                    )
+                value["identity_status"] = self.testing["identity_status"]
+                self.testing.update(value)
+            return publish_identity(self.directory, "final", value, self.snapshot)
+        finally:
+            self.ready.set()
 
     def payload(self):
         return dict(
@@ -70,12 +56,10 @@ class SurveillanceHandoff:
 
 def recovered_handoff(path, source, camera, roi):
     """Retain historical IDs as uncertain; a restart cannot restore live ownership."""
-    import json
     from types import SimpleNamespace
 
     if path is not None and Path(path).is_file():
-        data = json.loads(Path(path).read_text())
-        testing = copy.deepcopy(data["testing"])
+        testing = load_historical_testing(path)
     else:
         testing = dict(
             directory=str(Path(path).parent) if path else "",

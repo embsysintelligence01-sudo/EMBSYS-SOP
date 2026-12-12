@@ -15,8 +15,14 @@ class SharedGoldModel:
         self.lock = threading.Lock()
         self.dispatcher = InferenceDispatcher(self._predict)
 
-    def _predict(self, source, **kwargs):
-        with self.lock:
+    def _predict(self, source, _resource_task=None, _expires_at=None, **kwargs):
+        resources = getattr(self, 'resources', None)
+        if resources is None:
+            with self.lock:
+                return self.backend.predict(source, **kwargs)
+        with resources.slot(_resource_task), self.lock:
+            if _expires_at is not None and time.monotonic() > _expires_at:
+                raise StaleInference('Camera frame expired before inference')
             return self.backend.predict(source, **kwargs)
 
     def predict(self, source, **kwargs):
@@ -26,6 +32,9 @@ class SharedGoldModel:
                       if captured_at is not None else None)
         kwargs['imgsz'] = 320
         kwargs['stream'] = False
+        if getattr(self, 'resources', None) is not None:
+            kwargs.update(_resource_task='gold' if kind == 'bench' else 'recovery_gold',
+                          _expires_at=expires_at)
         return self.dispatcher.submit(kind, source, kwargs, expires_at).result()
 
     def close(self):

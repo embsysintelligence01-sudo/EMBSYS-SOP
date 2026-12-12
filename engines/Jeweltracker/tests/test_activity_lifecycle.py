@@ -149,21 +149,21 @@ class CoordinatorLifecycleTests(unittest.TestCase):
                     jewel_id=None,provisional=True,candidate_ids=[1,2],
                     timestamp=ts-.5,confirmed_at=ts,previous_release=previous)
 
-    def test_new_ambiguous_trip_requires_observed_previous_release(self):
+    def test_new_trigger_episode_with_uncertain_ownership_has_its_own_recording(self):
         with monitor_case() as (m,events):
             with patch.object(m,'_box_cue',return_value=self.cue('first',100)):
                 m._select_box_cycle(dict(snap(100),box_settings=self.settings))
             first=m.active
-            with patch.object(m,'_finish') as finish:
+            with patch.object(m,'_queue_finalization') as finish:
                 with patch.object(m,'_box_cue',return_value=self.cue('second',101)):
                     m._select_box_cycle(dict(snap(101),box_settings=self.settings))
-                self.assertIs(first,m.active);finish.assert_not_called()
-                release=dict(pickup_id='first',source_timestamp=102)
-                with patch.object(m,'_box_cue',return_value=self.cue('second',103,release)):
-                    m._select_box_cycle(dict(snap(103),box_settings=self.settings))
-                finish.assert_called_once()
                 self.assertIsNot(first,m.active)
                 self.assertIsNone(m.active['jewel_id'])
+                second=m.active
+                with patch.object(m,'_box_cue',return_value=self.cue('second',103)):
+                    m._select_box_cycle(dict(snap(103),box_settings=self.settings))
+                finish.assert_called_once()
+                self.assertIs(second,m.active)
 
     def test_multihand_gallery_recovery_needs_three_unique_fresh_observations(self):
         trigger=BoxRecordingTrigger(Mock());trigger.activity_lifecycle=True

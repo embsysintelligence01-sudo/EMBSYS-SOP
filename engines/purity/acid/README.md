@@ -14,10 +14,10 @@ models. Jewel Tracker needs no imports or model files from `puritytesting`.
   the tracker's existing camera grabber and never opens another camera.
 - `onnx_detector.py`, `analyzer.py`, `analyzer_v2.py`, `storage.py`, `flow.py`:
   copied detection, analysis, storage and geometry helpers.
-- `models/acid_detector.onnx`: copy of `acidbestmodel_hailo_ready.onnx`.
-  The integrated tracker uses this detector through ONNX Runtime CPU. The
-  experimental INT8 acid detector is disabled and its weights are archived
-  under `../../backups/disabled_acid_int8_20261102/`.
+- `models/purity/acid/stoneonlyacid_int8/best.xml` and its `best.bin` weights
+  run the single-class acid detector on OpenVINO CPU at the export's native
+  640 × 640 input size. The temporal classifier and pH-paper detector use
+  their existing models.
 - `model_training/artifacts/temporal_shared_mobilenet_v3_small_20261102_160901.onnx`:
   the active classifier trained on 2 November 2026 and copied from the lab.
   It used 150 complete training sequences (31 gold, 96 non-gold, 23 invalid),

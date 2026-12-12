@@ -2,6 +2,7 @@
 from model_registry import model_path, asset_dir
 from pathlib import Path
 import threading
+from shared.inference.resources import native_threads, resource_slot
 
 import cv2
 import numpy as np
@@ -53,6 +54,7 @@ class RubPhotoModels:
             self.mark_evidence_kind = 'SEGMENTATION'
         self.lock = threading.RLock()
         self.stone_model = self.rub_session = None
+        self.mark_runtimes = {}
         self.roi = None
 
     def use_stone_model(self, model, roi=None):
@@ -75,10 +77,13 @@ class RubPhotoModels:
 
     def mark_observation(self, frame):
         """Return candidate rectangles with their frame, using one inference."""
-        with self.lock:
-            if self.rub_session is None:
-                self.rub_session = (RubbedMarkDetector(self.rub_model_path) if self.rub_model_path.suffix == '.xml'
-                                    else create_session(self.rub_model_path))
+        with self.lock, resource_slot(self, 'rubbed_mark'):
+            threads = native_threads(2)
+            if threads not in self.mark_runtimes:
+                self.mark_runtimes[threads] = (RubbedMarkDetector(self.rub_model_path)
+                                               if self.rub_model_path.suffix == '.xml'
+                                               else create_session(self.rub_model_path))
+            self.rub_session = self.mark_runtimes[threads]
             if isinstance(self.rub_session, RubbedMarkDetector):
                 return self.rub_session.regions_with_boxes(frame)
             mask=detect_mask(frame, self.rub_session)
@@ -114,6 +119,7 @@ class RubPhotoModels:
         with self.lock:
             # The live worker can still own the shared compiled stone model.
             self.stone_model = self.rub_session = None
+            self.mark_runtimes.clear()
 
 
 class RubCycle:

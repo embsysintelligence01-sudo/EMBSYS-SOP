@@ -252,6 +252,8 @@ class ArchiveManager:
         if session_guard.handle.closed or session_guard.directory!=self.root:
             raise RuntimeError('Invalid session ownership guard')
         with report_guard(self.root):
+            if any((self.root / 'classification-queue').glob('*.json')):
+                raise RuntimeError('Material classification is still pending; originals retained')
             try:
                 state_path=self.root/'archive_state.json'
                 state=json.loads(state_path.read_text()) if state_path.is_file() else {}

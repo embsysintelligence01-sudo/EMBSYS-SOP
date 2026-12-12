@@ -1,6 +1,22 @@
 {
   "version": 1,
   "models": {
+    "purity.small_jewel_int8": {
+      "path": "models/purity/small_jewel int8/best.xml",
+      "sha256": "f8ad0cb8e61fa4ff41f267e0ca8e9a2f40ca4e2e53adada93a64a0686ae08557",
+      "bytes": 896969,
+      "format": "xml",
+      "runtime": "OpenVINO CPU INT8",
+      "stages": ["purity"]
+    },
+    "purity.small_jewel_int8_weights": {
+      "path": "models/purity/small_jewel int8/best.bin",
+      "sha256": "63061be7352da8ad92bf0b517c770ac42dfd90e85a415911e719c8101c56dbd7",
+      "bytes": 10519972,
+      "format": "bin",
+      "runtime": "OpenVINO CPU INT8",
+      "stages": ["purity"]
+    },
     "shared.gold": {
       "path": "models/shared/gold/gold_int8.xml",
       "sha256": "b28753d8eb582b571090ab6b7bdd047ef446c3baa3d807ec1094cd2eb28bfb68",
@@ -313,6 +329,22 @@
       "stages": [
         "purity"
       ]
+    },
+    "purity.acid_detector_int8": {
+      "path": "models/purity/acid/stoneonlyacid_int8/best.xml",
+      "sha256": "80db1ac25b81e4c26dd4f901f558a0c31c00c9cd2dd7f0845f9eb43ae7f6b731",
+      "bytes": 548560,
+      "format": "xml",
+      "runtime": "OpenVINO CPU INT8",
+      "stages": ["purity"]
+    },
+    "purity.acid_detector_int8_weights": {
+      "path": "models/purity/acid/stoneonlyacid_int8/best.bin",
+      "sha256": "858704b7a1c4eba5ff56b6a7dbdff11172eec765b2425951ef25f8fc97dede92",
+      "bytes": 11957832,
+      "format": "bin",
+      "runtime": "OpenVINO CPU INT8",
+      "stages": ["purity"]
     },
     "purity.acid.temporal.temporal_shared_mobilenet_v3_small_20261021_144911.onnx": {
       "path": "models/purity/acid/temporal/temporal_shared_mobilenet_v3_small_20261021_144911.onnx",

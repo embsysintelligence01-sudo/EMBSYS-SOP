@@ -14,6 +14,56 @@ from live_pipeline import InferenceDispatcher, StaleInference, LatestPreview
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_background_callers_leave_a_pending_slot_for_bench(self):
+        entered, release, bench_queued = (threading.Event() for _ in range(3))
+        calls = []
+
+        def predict(source):
+            calls.append(source)
+            if source == 'running':
+                entered.set()
+                release.wait(2)
+            return source
+
+        dispatcher = InferenceDispatcher(predict)
+        self.addCleanup(dispatcher.close)
+        running = dispatcher.submit('recovery', 'running', {})
+        self.assertTrue(entered.wait(2))
+        pending = dispatcher.submit('recovery', 'pending', {})
+        results = {}
+
+        def submit(kind, source, queued=None):
+            results[source] = dispatcher.submit(kind, source, {})
+            if queued is not None:
+                queued.set()
+
+        extra_ready = threading.Event()
+        extra = threading.Thread(target=submit, args=('recovery', 'extra', extra_ready))
+        bench = threading.Thread(target=submit, args=('bench', 'bench', bench_queued))
+        wait = dispatcher.condition.wait
+
+        def note_background_wait(*args, **kwargs):
+            if threading.current_thread() is extra:
+                extra_ready.set()
+            return wait(*args, **kwargs)
+
+        with patch.object(dispatcher.condition, 'wait', note_background_wait):
+            extra.start()
+            try:
+                self.assertTrue(extra_ready.wait(1))
+                bench.start()
+                self.assertTrue(bench_queued.wait(1))
+            finally:
+                release.set()
+                extra.join(2)
+                if bench.ident is not None:
+                    bench.join(2)
+        self.assertEqual('running', running.result(2))
+        self.assertEqual('pending', pending.result(2))
+        self.assertEqual('bench', results['bench'].result(2))
+        self.assertEqual('extra', results['extra'].result(2))
+        self.assertEqual(['running', 'bench', 'pending', 'extra'], calls)
+
     def test_one_inference_owner_prioritizes_bench_over_pending_stone(self):
         entered, release = threading.Event(), threading.Event()
         calls, owners = [], []

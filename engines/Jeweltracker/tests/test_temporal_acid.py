@@ -488,7 +488,7 @@ class ThreadFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, \
              patch('acid_test.integration.LAB_ROOT',Path(tmp)), \
              patch('acid_test.integration.OpenVINOOBB',return_value=PaperModel(precolored)) as ph_model, \
-             patch('acid_test.integration.OnnxAcidDetector',return_value=detector), \
+             patch('acid_test.integration.load_acid_detector',return_value=detector), \
              patch('acid_test.integration.TemporalMobileNet',return_value=classifier), \
              patch('engines.purity.baseline_hands.BaselineHandChecks') as hand_checks, \
              patch('acid_test.integration.AcidSequence',side_effect=lambda stone,streak,duration:AcidSequence(stone,streak,.12,baseline_seconds)):
@@ -666,7 +666,7 @@ class ThreadFlowTests(unittest.TestCase):
 
 class ModelCacheTests(unittest.TestCase):
     def test_initialization_is_lazy_and_warmup_happens_only_once(self):
-        with patch('acid_test.integration.OnnxAcidDetector') as detector, \
+        with patch('acid_test.integration.load_acid_detector') as detector, \
              patch('acid_test.integration.TemporalMobileNet') as classifier:
             cache=AcidModelCache()
             detector.assert_not_called()
@@ -707,7 +707,7 @@ class ModelCacheTests(unittest.TestCase):
             self.assertIsNotNone(cache.get_ph())
 
     def test_failed_initialization_can_be_retried(self):
-        with patch('acid_test.integration.OnnxAcidDetector') as detector, \
+        with patch('acid_test.integration.load_acid_detector') as detector, \
              patch('acid_test.integration.TemporalMobileNet',side_effect=[RuntimeError('load failed'),Mock()]):
             cache=AcidModelCache()
             with self.assertRaisesRegex(RuntimeError,'load failed'):cache.get()

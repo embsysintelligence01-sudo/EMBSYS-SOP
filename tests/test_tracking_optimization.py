@@ -89,6 +89,9 @@ class StrategyTests(unittest.TestCase):
                 base.sigs[2]=[(gallery,np.ones(1,np.float32),100)]
                 expected=base.predict(crop);actual=optimized.predict(crop)
                 self.assertEqual(expected[0],actual[0]);self.assertAlmostEqual(expected[1],actual[1],places=12)
+                scores = base.signature_scores(crop)
+                self.assertEqual(expected, base.predict(crop, signature_scores=scores))
+                self.assertEqual(actual, optimized.predict(crop, signature_scores=scores))
         self.assertGreater(strategy.profile.totals.get('pruned',0),0)
         self.assertIs(base,original_matcher(optimized))
         self.assertIs(extractor,optimized.extractor.base)

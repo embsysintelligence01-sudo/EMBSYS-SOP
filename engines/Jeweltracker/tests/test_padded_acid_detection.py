@@ -10,11 +10,28 @@ from continuous_testing import ContinuousMonitor, surface_ready_at
 from acid_test.onnx_detector import ACID_DETECTION_CONFIDENCE
 from acid_application import AcidApplicationVerifier
 from acid_freshness import normalized
+from engines.purity.selective_recovery import ObservationCache
+from shared.inference.resources import InferenceResources, RESOURCE_MODES
 from test_continuous_testing import scene, QUAD, STONE
 from test_sop_revision import monitor_case, snap, contact
 
 
 class PaddedAcidDetectionTests(unittest.TestCase):
+    def test_optimized_acid_reuses_only_the_same_source_and_crop(self):
+        monitor = ContinuousMonitor.__new__(ContinuousMonitor)
+        monitor.detector_lock = threading.Lock()
+        monitor.detector = Mock()
+        monitor.detector.predict.return_value = ([], 0.)
+        monitor.acid_observations = ObservationCache()
+        monitor.resources = InferenceResources(RESOURCE_MODES[3])
+        frame = scene()
+        monitor._detect(frame, 10, STONE, 'cycle')
+        monitor._detect(frame, 10, STONE, 'cycle')
+        monitor._detect(frame, 11, STONE, 'cycle')
+        monitor._detect(frame, 10, tuple(axis+1 for axis in STONE), 'cycle')
+        self.assertEqual(3, monitor.detector.predict.call_count)
+        self.assertEqual(1, monitor.resources.snapshot()['counters']['acid_reused'])
+
     def test_crop_maps_boxes_back_and_filters_padding_only_detections(self):
         monitor = ContinuousMonitor.__new__(ContinuousMonitor)
         monitor.detector_lock = threading.Lock()

@@ -15,6 +15,8 @@ def source_reports(engine, result, tests=None):
     seen = {primary.resolve()}
     if engine == "purity":
         for record in tests or []:
+            if record.get("jewel_id") is None and record.get("recording_assignment") == "UNASSIGNED":
+                continue
             compact = record.get("compact_report")
             if (
                 not compact

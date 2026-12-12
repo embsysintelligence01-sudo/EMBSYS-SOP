@@ -115,7 +115,8 @@ def _publish_and_clean(root, stage, commit):
     keep = {Path(name).parts[0] for name in commit['files']}
     keep.update({stage.name, '.recording.lock', '.evidence.lock', 'pending_review', 'packet_sealing',
                  'stone_state.json','pipeline_performance.jsonl','compression_performance.jsonl',
-                 'experimental_configuration.json','observations'})
+                 'experimental_configuration.json', 'inference_resources.json',
+                 'camera_performance.jsonl', 'observations'})
     for path in root.iterdir():
         if path.name not in keep:
             if path.is_dir() and not path.is_symlink():
@@ -145,6 +146,8 @@ def finalize_simple_session(directory, policy=None, session_guard=None):
         raise ValueError('Simple output requires the explicit local-cleanup policy')
     with (nullcontext(session_guard) if session_guard is not None else SessionGuard(root)):
         with report_guard(root):
+            if any((root / 'classification-queue').glob('*.json')):
+                raise ArchiveReviewRequired('Material classification is still pending; originals retained')
             stage = root / '.simple-staging'
             receipt = stage / 'commit.json'
             if receipt.is_file():

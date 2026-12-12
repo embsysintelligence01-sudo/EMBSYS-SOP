@@ -2,11 +2,13 @@
 import copy
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from shared.inference.resources import resource_slot
 import cv2
 import numpy as np
 from engines.purity.selective_recovery import RECOVERY_MODES, RecoveryBudget, sample_indices
 
-CLASSIFICATION_MODES=('Current Logic','Independent Background Classification')
+from engines.purity.deferred_classification import CURRENT, IDLE, AFTER_STOP, OFFLINE
+CLASSIFICATION_MODES = (CURRENT, IDLE, AFTER_STOP, OFFLINE, 'Independent Background Classification')
 
 
 def classification_phase(tests, now):
@@ -68,7 +70,9 @@ class ReactionJobs:
         reaction_end = session.tests[0].get('reaction_end')
         if reaction_end is not None and reaction_end <= session.finished:
             self._recover(session)
-        session.classify(self.monitor.journal,self.monitor.classifier,self.monitor._picture,a['directory'])
+        with resource_slot(self.monitor, 'classification'):
+            session.classify(self.monitor.journal, self.monitor.classifier, self.monitor._picture, a['directory'],
+                             resources=getattr(self.monitor, 'resources', None))
         from session_evidence import atomic_json
         atomic_json(a['directory']/(session.tests[0]['acid_test_id']+'_classification.json'),
             dict(cycle_id=a['id'],jewel_id=a['jewel_id'],acid_test_id=session.tests[0]['acid_test_id'],

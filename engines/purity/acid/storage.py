@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import uuid
@@ -11,18 +10,11 @@ from typing import Any
 import cv2
 import numpy as np
 
+from .openvino_detector import detector_artifact_sha256
 
 LABELS = ("gold_22k", "non_gold", "inconclusive")
 LEGACY_LABELS = {"persisted": "gold_22k", "reacted": "non_gold"}
 DATASET_VERSION = "acid_temporal_v2"
-
-
-def sha256_file(path: Path) -> str:
-    hasher = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
 
 
 class TemporalDatasetStore:
@@ -31,7 +23,7 @@ class TemporalDatasetStore:
         self.detector_path = detector_path
         self.samples_dir = root / "samples"
         self.samples_dir.mkdir(parents=True, exist_ok=True)
-        self.detector_sha256 = sha256_file(detector_path)
+        self.detector_sha256 = detector_artifact_sha256(detector_path)
 
     def counts(self) -> dict[str, int]:
         counts = {label: 0 for label in LABELS}
