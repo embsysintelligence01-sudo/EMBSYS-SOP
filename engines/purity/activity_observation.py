@@ -57,7 +57,15 @@ def observe_activity(attempt, snap, stone, preview=None, max_age=2.5):
 
 def status_text(data):
     state=data['state'];token=data.get('activity_id')
-    owner=(f"J{data['jewel_id']}" if data.get('jewel_id') is not None else
-           f"candidate J{data['candidate_id']} — identity unconfirmed" if data.get('candidate_id') is not None else 'JEWEL ID UNRESOLVED')
+    if data.get('jewel_id') is not None:
+        owner = f"J{data['jewel_id']}"
+    elif data.get('candidate_ids') is not None:
+        ids = data['candidate_ids']
+        names = ', '.join(f"J{jid}" for jid in ids)
+        owner = f"Possible {names}" if len(ids) == 1 else f"UNASSIGNED · candidates {names}" if ids else 'JEWEL ID UNRESOLVED'
+    elif data.get('candidate_id') is not None:
+        owner = f"candidate J{data['candidate_id']} — identity unconfirmed"
+    else:
+        owner = 'JEWEL ID UNRESOLVED'
     if token:return f"{state} — {owner}\nActivity: {token}"
     return f"{state} — waiting for pickup"

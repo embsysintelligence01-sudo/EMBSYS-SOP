@@ -7,7 +7,7 @@ from queue import Queue, Full
 import json
 import os
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import shutil
 import subprocess
 import tempfile
@@ -143,7 +143,10 @@ class FrameJournal:
                     timestamp, frame = item
                     name = f'{timestamp:.6f}.jpg'
                     path = self.frames_dir/name
-                    if not cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+                    resources = getattr(self, 'resources', None)
+                    with resources.measure('recording_jpeg_write') if resources else nullcontext():
+                        written = cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                    if not written:
                         raise OSError('JPEG evidence write failed')
                     entry = dict(timestamp=timestamp, file=f'frames/{name}', shape=list(frame.shape))
                     with self.lock:

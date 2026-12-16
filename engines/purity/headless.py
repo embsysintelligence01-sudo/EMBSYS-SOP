@@ -11,6 +11,7 @@ from shared.camera.metrics import read_counters
 from shared.camera.resolution import REFERENCE_SIZE, RESOLUTIONS
 from shared.inference.resources import RESOURCE_MODES, configure_cpu_libraries
 from engines.purity.tracking_optimization import EVIDENCE_MODES
+from engines.purity.hand_entry import TRIGGER_MODES
 from engines.purity.deferred_classification import CURRENT, DEFERRED_MODES
 
 
@@ -18,6 +19,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--camera', type=int, help='USB camera index; defaults to the saved connection')
     parser.add_argument('--replay', type=Path, help='Use recorded footage instead of opening a camera')
+    parser.add_argument('--replay-gold-model', choices=('shared.gold', 'purity.small_jewel_int8'),
+                        help='Select the old or new gold model for an offline replay')
+    parser.add_argument('--replay-observations', type=Path,
+                        help='Save raw detections, registration and temporary tracking matches to JSONL')
+    parser.add_argument('--trigger-mode', choices=TRIGGER_MODES, default=TRIGGER_MODES[0])
     parser.add_argument('--evidence-mode', choices=EVIDENCE_MODES[:-1], default=EVIDENCE_MODES[0])
     parser.add_argument('--classification-mode', choices=(CURRENT, *DEFERRED_MODES), default=CURRENT)
     parser.add_argument('--resource-mode', choices=RESOURCE_MODES[:-1], default=RESOURCE_MODES[0])
@@ -29,6 +35,8 @@ def main(argv=None):
     options = parser.parse_args(argv)
     if options.duration is not None and options.duration <= 0:
         parser.error('--duration must be positive')
+    if (options.replay_gold_model or options.replay_observations) and not options.replay:
+        parser.error('--replay-gold-model and --replay-observations require recorded footage')
 
     from engines.purity import tracker
     from engines.purity.tracking_optimization import ExperimentalConfiguration
@@ -76,11 +84,14 @@ def main(argv=None):
     worker = tracker.Worker(
         source, zones.get('roi'), zones.get('stone'), camera=camera, continuous=True,
         test_pts=zones.get('test'), rub_models=rub_models, acid_models=acid_models,
-        visualization=False, calibration_size=REFERENCE_SIZE,
+        visualization=options.preview, calibration_size=REFERENCE_SIZE,
         grabber_factory=grabber_factory,
     )
+    if options.replay_gold_model:
+        worker.gold_model_path = str(tracker.model_path(options.replay_gold_model))
     worker.configure_experiments(ExperimentalConfiguration(profiling=True, resource_mode=options.resource_mode,
-                                                          classification_mode=options.classification_mode, evidence_mode=options.evidence_mode))
+                                                          classification_mode=options.classification_mode, evidence_mode=options.evidence_mode,
+                                                          trigger_mode=options.trigger_mode))
     configure_cpu_libraries(worker.resources.mode, tracker.TORCH_THREADS, cv2.getNumThreads())
     worker.require_pickup_ownership = True
     worker.camera_inference_samples = deque(maxlen=512)
@@ -143,10 +154,14 @@ def main(argv=None):
             frame, timestamp = worker.grabber.latest(copy_frame=False)
             if frame is None:
                 return
-            image = cv2.resize(frame, (960, 540), interpolation=cv2.INTER_AREA)
-            image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-            qimage = QtGui.QImage(image.data, 960, 540, image.strides[0], QtGui.QImage.Format_RGB888)
-            video.setPixmap(QtGui.QPixmap.fromImage(qimage))
+            with worker.resources.measure('preview_ui'):
+                image = cv2.resize(frame, (960, 540), interpolation=cv2.INTER_AREA)
+                if worker.simplified_trigger:
+                    image = worker.gold_preview.render(image, timestamp, source_shape=frame.shape)
+                image = worker.preview.render(image, timestamp, source_shape=frame.shape)
+                image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+                qimage = QtGui.QImage(image.data, 960, 540, image.strides[0], QtGui.QImage.Format_RGB888)
+                video.setPixmap(QtGui.QPixmap.fromImage(qimage))
         preview_timer = QtCore.QTimer()
         preview_timer.timeout.connect(render_preview)
         preview_timer.start(200)
@@ -198,10 +213,32 @@ def main(argv=None):
     stop_timer.timeout.connect(request_stop)
     if options.duration is not None and not options.replay:
         stop_timer.start(round(options.duration * 1000))
+    observations = None
+    if options.replay_observations:
+        try:
+            observations = options.replay_observations.open('x', encoding='utf-8')
+        except OSError as exc:
+            parser.error(f'Cannot create replay observations file: {exc}')
+
+        def trace(stage, timestamp, **data):
+            try:
+                observations.write(json.dumps(dict(stage=stage, source_timestamp=timestamp,
+                                                   completed_at=time.time(), **data),
+                                              default=lambda value: value.tolist()) + '\n')
+            except OSError as exc:
+                worker.replay_trace = None
+                print(f'Replay observation logging stopped: {exc}', file=sys.stderr)
+
+        worker.replay_trace = trace
     worker.start()
     result = app.exec_()
     worker.stop()
     worker.wait()
+    if observations is not None:
+        try:
+            observations.close()
+        except OSError as exc:
+            print(f'Replay observations could not be flushed: {exc}', file=sys.stderr)
     acid_models.close()
     monitor = worker.continuous_monitor
     if monitor is not None:

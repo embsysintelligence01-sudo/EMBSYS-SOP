@@ -19,12 +19,13 @@ from engines.purity.jewel_identity import (IdentityMatcher, superpixel_signature
     signature_similarity, TOP_K_MEAN, W_EMB, SIG_SIDE, SIG_MIN_VALID_PX, jewel_pixel_mask)
 
 from shared.inference.resources import RESOURCE_MODES
+from engines.purity.hand_entry import TRIGGER_MODES
 
 TRACKING_MODES=('Current Logic','SLIC Cache Optimization','Dynamic Active/Resting Tracking',
                 'Complete Optimized Tracking','Compare Mode')
 ACID_MODES=('Current Logic','Multi-Region Logic','Compare Only')
 from engines.purity.reaction_jobs import CLASSIFICATION_MODES
-from engines.purity.selective_recovery import RECOVERY_MODES, COMPRESSION_MODES
+from engines.purity.selective_recovery import RECOVERY_MODES, COMPRESSION_MODES, COMPRESSION_ON_CLOSE
 
 
 EVIDENCE_MODES = ('Current Logic', 'Live First — Recovery After STOP',
@@ -38,9 +39,10 @@ class ExperimentalConfiguration:
     profiling: bool=False
     classification_mode: str='Current Logic'
     recovery_mode: str=RECOVERY_MODES[0]
-    compression_mode: str=COMPRESSION_MODES[0]
+    compression_mode: str=COMPRESSION_ON_CLOSE
     resource_mode: str=RESOURCE_MODES[0]
     evidence_mode: str=EVIDENCE_MODES[0]
+    trigger_mode: str=TRIGGER_MODES[0]
 
     def __post_init__(self):
         if self.tracking_mode not in TRACKING_MODES:raise ValueError('Unknown tracking mode')
@@ -51,6 +53,7 @@ class ExperimentalConfiguration:
         if self.compression_mode not in COMPRESSION_MODES:raise ValueError('Unknown compression mode')
         if self.evidence_mode not in EVIDENCE_MODES:raise ValueError('Unknown evidence mode')
         if self.resource_mode not in RESOURCE_MODES:raise ValueError('Unknown resource mode')
+        if self.trigger_mode not in TRIGGER_MODES:raise ValueError('Unknown recording trigger mode')
 
     def manifest(self):
         return dict(asdict(self),live_tracking_mode=(

@@ -34,6 +34,11 @@ def draw_hand_preview(frame, ts, preview, source_shape=None):
     for hand in preview['hands']:
         points = hand['points'] * scale
         draw_hand(image, SimpleNamespace(points=points), thickness=2)
+        if 'distance_px' not in hand:
+            color = (0, 220, 0) if hand['in_area'] else (0, 165, 255)
+            cv2.putText(image, hand['handedness'], tuple(np.rint(points[0]).astype(int)),
+                        cv2.FONT_HERSHEY_SIMPLEX, .65, color, 2)
+            continue
         thumb, index = np.rint(points[[4, 8]]).astype(int)
         color = ((150, 150, 150) if not hand['selected'] else
                  (0, 220, 0) if hand['pinched'] and hand['in_area'] else (0, 165, 255))
@@ -46,7 +51,9 @@ def draw_hand_preview(frame, ts, preview, source_shape=None):
         cv2.putText(image, label,
                     tuple(middle+(8, -10)), cv2.FONT_HERSHEY_SIMPLEX, .65, color, 2)
     source = preview.get('trigger_source', 'PINCH')
-    message = f"HAND {preview['selection']} | {source} HOLD {preview['hold_seconds']:.1f} / {HOLD_S:.1f} s | {preview['state']}"
+    message = preview['state']
+    if 'selection' in preview:
+        message = f"HAND {preview['selection']} | {source} HOLD {preview['hold_seconds']:.1f} / {HOLD_S:.1f} s | {message}"
     cv2.putText(image, preview.get('detail', ''), (15, image.shape[0]-55),
                 cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 220, 255), 2)
     cv2.putText(image, message, (15, image.shape[0]-25), cv2.FONT_HERSHEY_SIMPLEX,

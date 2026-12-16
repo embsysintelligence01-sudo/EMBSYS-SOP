@@ -61,6 +61,21 @@ class RetentionSchedulingTests(unittest.TestCase):
                 self.assertFalse(worker.is_alive())
                 self.assertEqual({current, old}, {call.args[0] for call in compact.call_args_list})
 
+    def test_closing_purity_session_leaves_compression_queued_during_new_recording(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            enqueue_test(root, dict(cycle_id='test_1', jewel_id=1), dict(id=1))
+            live_journal = Mock(closed=False)
+            worker = LiveRetention(root, Mock(), Mock(), Mock(), defer_until_close=True)
+            worker.stopping.set()
+            with patch('live_retention.LIVE_JOURNALS', {live_journal}), patch('live_retention.compact_test') as compact:
+                worker.process_pending(force=True)
+                compact.assert_not_called()
+                self.assertEqual('QUEUED', json.loads(job_path(root, 'test_1').read_text())['status'])
+                live_journal.closed = True
+                worker.process_pending(force=True)
+                compact.assert_called_once()
+
     def test_unassigned_jobs_keep_raw_evidence_without_repeated_retries(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -23,6 +23,8 @@ class SharedGoldModel:
         with resources.slot(_resource_task), self.lock:
             if _expires_at is not None and time.monotonic() > _expires_at:
                 raise StaleInference('Camera frame expired before inference')
+            if getattr(self, 'profile', False) and _resource_task == 'gold':
+                kwargs['profile'] = resources.measure
             return self.backend.predict(source, **kwargs)
 
     def predict(self, source, **kwargs):

@@ -48,6 +48,7 @@ class PledgeAdapter:
         self.resource_mode = os.environ.get('EMBSYS_PURITY_RESOURCE_MODE', RESOURCE_MODES[0])
         if self.resource_mode not in RESOURCE_MODES or self.resource_mode == RESOURCE_MODES[-1]:
             raise ValueError('Select a live EMBSYS_PURITY_RESOURCE_MODE')
+        from engines.purity.hand_entry import TRIGGER_MODES
         from engines.purity.tracking_optimization import EVIDENCE_MODES
         self.evidence_mode = os.environ.get('EMBSYS_PURITY_EVIDENCE_MODE', EVIDENCE_MODES[0])
         if self.evidence_mode not in EVIDENCE_MODES[:-1]:
@@ -55,6 +56,9 @@ class PledgeAdapter:
         self.classification_mode = os.environ.get('EMBSYS_PURITY_CLASSIFICATION_MODE', CURRENT)
         if self.classification_mode not in (CURRENT, *DEFERRED_MODES):
             raise ValueError('Select a live EMBSYS_PURITY_CLASSIFICATION_MODE')
+        self.trigger_mode = os.environ.get('EMBSYS_PURITY_TRIGGER_MODE', TRIGGER_MODES[0])
+        if self.trigger_mode not in TRIGGER_MODES:
+            raise ValueError('Select a valid EMBSYS_PURITY_TRIGGER_MODE')
         self.resources_configured = False
         self.readiness = None
 
@@ -132,7 +136,7 @@ class PledgeAdapter:
             self.acid_models = self.tracker.AcidModelCache()
             self.tracker.CAPTURE_DIR = str(directory / "purity")
             from shared.camera.resolution import REFERENCE_SIZE
-            from engines.purity.selective_recovery import RECOVERY_MODES, COMPRESSION_MODES
+            from engines.purity.selective_recovery import RECOVERY_MODES
             from engines.purity.tracking_optimization import ExperimentalConfiguration
 
             if not self.debug and isinstance(source, int):
@@ -154,9 +158,9 @@ class PledgeAdapter:
             worker.identity_extractor = self.prepared.pop("identity_extractor", None)
             worker.require_pickup_ownership = True
             optimization = ExperimentalConfiguration(
-                recovery_mode=RECOVERY_MODES[0], compression_mode=COMPRESSION_MODES[0],
+                recovery_mode=RECOVERY_MODES[0],
                 resource_mode=self.resource_mode, classification_mode=self.classification_mode,
-                evidence_mode=self.evidence_mode,
+                evidence_mode=self.evidence_mode, trigger_mode=self.trigger_mode,
             )
             worker.configure_experiments(optimization)
             publish(directory / "purity-runtime.json", dict(
@@ -171,9 +175,11 @@ class PledgeAdapter:
                 gold_input_size=self.tracker.IMGSZ,
                 gold_detection_confidence=self.tracker.CONF,
                 gold_contact_confidence=self.tracker.RUB_GOLD_CONF,
-                pickup_ownership_required_for_ambiguous_grips=self.evidence_mode == EVIDENCE_MODES[0],
+                trigger_mode=self.trigger_mode,
+                pickup_ownership_required_for_ambiguous_grips=(
+                    self.trigger_mode == CURRENT and self.evidence_mode == EVIDENCE_MODES[0]),
                 identity_confirmation_required_for_ownership=True,
-                single_candidate_provisional=True,
+                single_candidate_provisional=self.trigger_mode == CURRENT,
                 optimization=optimization.manifest(),
             ))
             worker.initialization.connect(lambda value: self.check_readiness())
@@ -467,6 +473,8 @@ class PledgeAdapter:
         if frame is None:
             return None
         if self.current["activity"]["engine"] == "purity":
+            if getattr(worker, 'simplified_trigger', False):
+                frame = worker.gold_preview.render(frame, stamp)
             frame = worker.preview.render(frame, stamp)
             frame = self.tracker.draw_hand_preview(
                 frame, stamp, getattr(worker, "recording_hand_preview", None)

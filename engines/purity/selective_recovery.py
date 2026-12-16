@@ -8,7 +8,8 @@ import numpy as np
 
 
 RECOVERY_MODES = ('Fast Selective Recovery', 'Legacy Replay', 'Live Observations Only')
-COMPRESSION_MODES = ('Background (Auto)', 'Background (CPU)', 'On Session Close')
+COMPRESSION_ON_CLOSE = 'On Session Close'
+COMPRESSION_MODES = ('Background (Auto)', 'Background (CPU)', COMPRESSION_ON_CLOSE)
 
 
 class ObservationCache:

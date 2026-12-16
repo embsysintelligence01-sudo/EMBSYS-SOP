@@ -321,7 +321,7 @@ class LiveRetention(threading.Thread):
                             continue
                         cycle = state['record']['cycle_id']
                         with JOURNAL_LOCK:
-                            pressure=any(j.queue.qsize()>j.queue.maxsize//3 or
+                            pressure=any(self.defer_until_close or j.queue.qsize()>j.queue.maxsize//3 or
                                 (j.last_received is not None and j.last_persisted_at is not None and
                                  j.last_received-j.last_persisted_at>.5)
                                 for j in LIVE_JOURNALS if not j.closed)
