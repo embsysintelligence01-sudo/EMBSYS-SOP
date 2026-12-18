@@ -26,10 +26,10 @@ captures/
 outputs/
 recordings/
 evidence/
-# Keep the purity storage scheduler source visible despite the data-folder rule.
+# Keep evidence processing source visible despite the generated-data folder rule.
 !/shared/evidence/
 /shared/evidence/*
-!/shared/evidence/live_retention.py
+!/shared/evidence/*.py
 diagnostics/
 similarity_crops/
 dataset/

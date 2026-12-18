@@ -4,7 +4,8 @@ import numpy as np
 from sop_evidence import contact_region, local_motion
 
 
-def recover_contact(journal, cycle, observer, save_picture):
+def recover_contact(journal, cycle, observer, save_picture, observation_lookup=None, budget=None,
+                    allow_replay=True):
     start=cycle['started']
     end=min(cycle.get('returned') or cycle['finished'],
             cycle['acid_onset']-.05 if cycle.get('acid_onset') is not None else cycle['finished'])
@@ -24,7 +25,7 @@ def recover_contact(journal, cycle, observer, save_picture):
         end=max(end,live['timestamp'])
     armed=not cycle.get('overlap_trigger_required') or cycle.get('rubbing_started_at') is not None
     evidence_start=max(start,(cycle.get('rubbing_started_at') or start)-.2)
-    entries=journal.between(evidence_start,end,fps=6) if armed else []
+    entries=journal.between(evidence_start,end,fps=6) if armed and allow_replay else []
     limit=cycle.get('recovery_contact_frames',24)
     indices=np.unique(np.linspace(0,len(entries)-1,min(limit,len(entries)),dtype=int))
     observations=cycle.get('stone_observations',[])
@@ -57,7 +58,14 @@ def recover_contact(journal, cycle, observer, save_picture):
         gray,motion=local_motion(gray,frame,stone)
         geometry=np.asarray(stone)
         try:
-            ev=observer(frame,stone) if observer is not None else None
+            cached=observation_lookup(ts,frame,stone) if observation_lookup is not None else None
+            if cached is not None:
+                ev=cached[0]
+                if budget is not None:budget.reuse('gold')
+            elif observer is not None and (budget is None or budget.allow('gold')):
+                ev=observer(frame,stone)
+            else:
+                ev=None
         except Exception as exc:
             if len(model_errors)<3:model_errors.append(str(exc))
             ev=None
@@ -139,6 +147,6 @@ def recover_contact(journal, cycle, observer, save_picture):
         frame=journal.read(entry);x1,y1,x2,y2=map(int,stone)
         crop=frame[max(0,y1):min(frame.shape[0],y2),max(0,x1):min(frame.shape[1],x2)]
         if crop.size:
-            result.update(rub_image=save_picture(cycle['directory'],'contact_not_visible',crop),
-                          rub_timestamp=ts,rub_source_frame=entry['file'])
+            result.update(rubbing_diagnostic_image=save_picture(cycle['directory'],'contact_not_visible',crop),
+                          rubbing_diagnostic_timestamp=ts,rubbing_diagnostic_source_frame=entry['file'])
     return result

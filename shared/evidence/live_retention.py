@@ -20,9 +20,13 @@ from evidence_archive import (SessionGuard, checked_local, digest, durable_json,
                               encoder_available, report_guard, sync_directory,
                               tree_bytes, validate_pdf)
 from simple_session import encode_budgeted, _publish_and_clean, _validate_files
+from compact_evidence import ArchiveReviewRequired
 
 LOG = logging.getLogger(__name__)
 STATES = '.live-retention'
+ENCODER_SLOT = threading.Lock()
+JOURNAL_LOCK = threading.Lock()
+LIVE_JOURNALS = set()
 
 
 def sync_file(path):
@@ -49,16 +53,18 @@ def compact_records(root, records):
     return result
 
 
-def enqueue_test(root, record, jewel):
+def enqueue_test(root, record, jewel, encoder_mode='On Session Close'):
     path = job_path(root, record['cycle_id'])
     if path.is_file():
         return  # One immutable terminal export per cycle; retries use its snapshot.
     if any(str(note).startswith(('Recovery/save error:', 'Prediction archive write failed:'))
            for note in record.get('issues', [])):
         return  # The export failed; never turn it into a successful cleanup.
-    durable_json(path, dict(status='QUEUED', attempts=0, next_retry=0,
+    review=record.get('rub_evidence_export_failed',False)
+    durable_json(path, dict(status='REVIEW_REQUIRED' if review else 'QUEUED', attempts=0, next_retry=None if review else 0,
+                            error='Rubbing evidence export failed; source recordings retained' if review else None,
                             record=copy.deepcopy(record), jewel=copy.deepcopy(jewel),
-                            updated_at=time.time()))
+                            updated_at=time.time(),queued_at=time.time(),encoder_mode=encoder_mode))
 
 
 def _state(path, state, status, **changes):
@@ -85,19 +91,25 @@ def compact_test(root, path, policy, release=None):
             release(cycle)
         return state['record']
     if not state.get('files'):
+        started=time.monotonic()
         _state(path, state, 'ENCODING', attempts=state.get('attempts', 0) + 1,
                original_record=original, error=None, traceback=None)
         exe = encoder_available()
         if not exe:
             raise OSError('FFmpeg/libx264 unavailable')
-        sources = []
+        sources = [];inspected={}
         from compact_evidence import media_info
         for key, filename in (('rubbing_clip', 'rubbing.avi'), ('acid_clip', 'acid.avi')):
             clip = original.get(key)
             if not clip or not clip.get('path'):
-                raise OSError('Missing ' + key + '; raw evidence retained')
+                raise ArchiveReviewRequired('Missing ' + key + '; raw evidence retained')
             source = checked_local(root, clip['path'])
-            sources.append((key, filename, source, media_info(source)))
+            if source not in inspected:inspected[source]=media_info(source)
+            sources.append((key, filename, source, inspected[source]))
+        # Activity recordings contain rubbing and acid in the same file. Keep
+        # both logical PDF links but budget/store that complete video once.
+        if len(inspected)==1:
+            sources=[(key,'activity.avi',source,info) for key,_,source,info in sources]
         if stage.exists():
             shutil.rmtree(stage)
         stage.mkdir(parents=True)
@@ -124,11 +136,23 @@ def compact_test(root, path, policy, release=None):
         # normally tested once; existing attempts count towards the same cap.
         used = tree_bytes(final.parent)
         available = policy.target_test_bytes - used - (stage / 'report.pdf').stat().st_size - 131072
-        duration = sum(info['duration_seconds'] for _, _, _, info in sources)
+        duration = sum(info['duration_seconds'] for info in inspected.values())
+        encoded_sources={}
+        codecs={}
         for key, filename, source, info in sources:
             _state(path, state, 'ENCODING', current_clip=filename)
-            encode_budgeted(source, stage / filename,
-                            int(available * info['duration_seconds'] / duration), policy, exe)
+            budget=int(available * info['duration_seconds'] / duration)
+            cache_key=(source,budget)
+            if cache_key in encoded_sources:
+                if encoded_sources[cache_key]!=stage / filename:
+                    shutil.copyfile(encoded_sources[cache_key],stage / filename)
+            else:
+                mode=state.get('encoder_mode','On Session Close')
+                codecs[filename]=(encode_budgeted(source,stage / filename,budget,policy,exe)
+                    if mode=='On Session Close' else
+                    encode_budgeted(source,stage / filename,budget,policy,exe,
+                        prefer_hardware=mode=='Background (Auto)',source_info=info))
+                encoded_sources[cache_key]=stage / filename
             # Preserve exact timing metadata but identify it as compressed media.
             record[key]['archive_media'] = media_info(stage / filename)
         files = {str((final / p.name).relative_to(root)): dict(bytes=p.stat().st_size, sha256=digest(p))
@@ -141,8 +165,12 @@ def compact_test(root, path, policy, release=None):
             sync_file(p)
         sync_directory(stage)
         if tree_bytes(stage) + used + 131072 > policy.target_test_bytes:
-            raise OSError('Completed jewel exceeds 3 MB budget; raw evidence retained')
+            raise ArchiveReviewRequired('Completed jewel exceeds storage budget; raw evidence retained')
         record['compact_report'] = str(final / 'report.pdf')
+        stats=dict(cycle_id=cycle,mode=state.get('encoder_mode','On Session Close'),codecs=codecs,
+                   encode_and_verify_seconds=time.monotonic()-started,
+                   queue_seconds=max(0.,time.time()-state.get('queued_at',time.time())-(time.monotonic()-started)))
+        record['compression_metrics']=stats
         _state(path, state, 'READY', files=files, record=record, current_clip=None)
     # A READY job can be resumed even if the process died immediately after rename.
     if not final.exists():
@@ -195,6 +223,8 @@ def finalize_live_session(root, policy):
         raise ValueError('Automatic local cleanup is disabled by the storage policy')
     root = Path(root).resolve()
     with report_guard(root):
+        if any((root / 'classification-queue').glob('*.json')):
+            raise ArchiveReviewRequired('Material classification is still pending; originals retained')
         receipt_dir = root / '.simple-staging'
         receipt = receipt_dir / 'commit.json'
         if receipt.is_file():
@@ -202,6 +232,9 @@ def finalize_live_session(root, policy):
         data = json.loads((root / 'session.json').read_text())
         tests = compact_records(root, data['tests'])
         if any(not r.get('compact_report') for r in tests):
+            pending=[json.loads(p.read_text()) for p in (root/STATES).glob('*.json')]
+            if any(job.get('status')=='REVIEW_REQUIRED' for job in pending):
+                raise ArchiveReviewRequired('Some recordings need review; originals retained. Unchanged review jobs are not retried automatically.')
             raise OSError('Some jewels are still awaiting compression; saved jobs will retry on next launch')
         if any(p.get('provisional_clip') for p in data.get('recording_problems', [])):
             raise OSError('Unassigned video evidence present; originals retained')
@@ -227,13 +260,14 @@ def finalize_live_session(root, policy):
 
 class LiveRetention(threading.Thread):
     """One sequential low-priority encoder, with durable retry deadlines and restart recovery."""
-    def __init__(self, root, policy, journal, emit, defer_until_close=False):
+    def __init__(self, root, policy, journal, emit, defer_until_close=False, encoder_mode='On Session Close'):
         super().__init__(name='jewel-storage', daemon=False)
         self.root = Path(root).resolve()
         self.policy, self.journal, self.emit = policy, journal, emit
         # Purity's live camera/model work takes priority over clip compression,
         # including recovery jobs belonging to earlier sessions.
         self.defer_until_close = defer_until_close
+        self.encoder_mode = encoder_mode
         self.wake = threading.Event()
         self.stopping = threading.Event()
         self.last_scan = 0
@@ -241,7 +275,7 @@ class LiveRetention(threading.Thread):
         self.finished_jobs = set()
 
     def submit(self, record, jewel):
-        enqueue_test(self.root, record, jewel)
+        enqueue_test(self.root, record, jewel, self.encoder_mode)
         self.wake.set()
 
     def close(self):
@@ -286,31 +320,63 @@ class LiveRetention(threading.Thread):
                         if not force and state.get('next_retry', 0) > time.time():
                             continue
                         cycle = state['record']['cycle_id']
+                        with JOURNAL_LOCK:
+                            pressure=any(self.defer_until_close or j.queue.qsize()>j.queue.maxsize//3 or
+                                (j.last_received is not None and j.last_persisted_at is not None and
+                                 j.last_received-j.last_persisted_at>.5)
+                                for j in LIVE_JOURNALS if not j.closed)
+                        if pressure or not ENCODER_SLOT.acquire(blocking=False):
+                            return  # Durable job remains available for the next pass.
                         try:
                             self.emit('storage', status='ENCODING', message=f'Compressing saved evidence for J{jid}.')
-                            compact_test(root, path, self.policy,
-                                         self.journal.release_interval if root == self.root else None)
+                            resources = getattr(self, 'resources', None)
+                            with resources.measure('compression') if resources else nullcontext():
+                                record=compact_test(root, path, self.policy,
+                                             self.journal.release_interval if root == self.root else None)
+                            if record.get('compression_metrics'):
+                                try:
+                                    pending=sum(json.loads(p.read_text()).get('status') not in ('CLEANED','REVIEW_REQUIRED')
+                                                for p in (root/STATES).glob('*.json'))
+                                    with (root/'compression_performance.jsonl').open('a',encoding='utf-8') as metrics:
+                                        metrics.write(json.dumps(dict(record['compression_metrics'],pending_jobs=pending,
+                                                                      completed_at=time.time()))+'\n')
+                                except (OSError,ValueError):
+                                    LOG.warning('Compression metrics unavailable for %s',cycle)
                             self.emit('report', path=str(root / 'report.pdf')) if root == self.root else None
-                            self.emit('storage', status='CLEANED', message=f'J{state["record"].get("jewel_id")}: report and both AVI clips saved; temporary data released.')
+                            self.emit('storage', status='CLEANED', message=f'J{state["record"].get("jewel_id")}: report and complete AVI footage saved; temporary data released.')
                             self.finished_jobs.add(path)
                         except Exception as exc:
                             # Reload to retain any READY/PUBLISHED commit written before failure.
                             state = json.loads(path.read_text())
                             tries = state.get('attempts', 0)
-                            _state(path, state, 'FAILED', error=str(exc),
+                            failures=state.get('failure_count',0)+1
+                            if isinstance(exc,ArchiveReviewRequired) or failures>=3:
+                                _state(path,state,'REVIEW_REQUIRED',error=str(exc),
+                                       traceback=traceback.format_exc(),next_retry=None,
+                                       failure_count=failures,
+                                       review_reason='ARCHIVE_EVIDENCE_OR_BUDGET' if isinstance(exc,ArchiveReviewRequired) else 'RETRY_LIMIT_REACHED')
+                                LOG.warning('Archive needs review; originals retained: %s / %s: %s',root.name,cycle,exc)
+                                self.emit('storage',status='REVIEW_REQUIRED',
+                                          message=f'J{jid}: archive needs review; originals retained: {exc}')
+                                continue
+                            _state(path, state, 'FAILED', error=str(exc),failure_count=failures,
                                    traceback=traceback.format_exc(),
                                    next_retry=time.time() + min(300, 5 * 2 ** min(tries, 6)))
                             LOG.exception('Jewel storage failed: %s / %s', root.name, cycle)
                             self.emit('storage', status='FAILED', message=f'Storage cleanup will retry; originals retained: {exc}')
+                        finally:
+                            ENCODER_SLOT.release()
                     if (root != self.root and not (root / 'session_closed.json').exists()
                             and (root / STATES).is_dir() and (root / 'session.json').is_file()):
                         # The other process has exited (we hold its recording lock).
                         # A killed idle session can close automatically once every
                         # test is published. Any unfinished test/spool keeps its raw
                         # footage intact for recovery rather than guessing coverage.
-                        pending_raw = any(root.glob('test_*'))
+                        pending_raw = (any(root.glob('test_*'))
+                                       or any((root/'pending_review'/'unassigned_pickups').glob('*/manifest.json')))
                         spool = root / 'deferred_recovery'
-                        pending_spool = spool.is_dir() and any(spool.iterdir())
+                        pending_spool = (spool.is_dir() and any(spool.iterdir())) or any(
+                            (root / 'classification-queue').glob('*.json'))
                         data = json.loads((root / 'session.json').read_text())
                         records = compact_records(root, data['tests'])
                         if (not pending_raw and not pending_spool and records
@@ -341,13 +407,16 @@ class LiveRetention(threading.Thread):
                 continue
 
     def run(self):
-        while not self.stopping.is_set():
-            try:
-                self.process_pending()
-            except Exception:
-                LOG.exception('Storage maintenance scan failed')
-            self.wake.wait(1)
-            self.wake.clear()
-        # Drain queued work once on normal shutdown; failures stay on disk for
-        # next launch instead of keeping the GUI alive with endless retries.
-        self.process_pending(force=True)
+        if hasattr(self.journal,'queue'):
+            with JOURNAL_LOCK:LIVE_JOURNALS.add(self.journal)
+        try:
+            while not self.stopping.is_set():
+                try:
+                    self.process_pending()
+                except Exception:
+                    LOG.exception('Storage maintenance scan failed')
+                self.wake.wait(1)
+                self.wake.clear()
+            self.process_pending(force=True)
+        finally:
+            with JOURNAL_LOCK:LIVE_JOURNALS.discard(self.journal)

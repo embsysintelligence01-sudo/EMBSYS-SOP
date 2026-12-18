@@ -1,4 +1,6 @@
 import tempfile
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -11,16 +13,80 @@ import numpy as np
 
 
 class ReportLayoutTests(unittest.TestCase):
+    def test_unverified_contact_displays_exact_grip_photo_and_clear_stone_is_labeled(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ('pickup.jpg', 'contact_not_visible.jpg', 'clear.jpg', 'candidate.jpg'):
+                cv2.imwrite(str(root/name),np.full((40,40,3),40,np.uint8))
+            output = root/'report.pdf'
+            spy = Mock(wraps=Canvas(str(output)))
+            record = dict(jewel_id=3, pickup_image='pickup.jpg', pickup_image_timestamp=101.25,
+                          rub_image='contact_not_visible.jpg', rub_timestamp=100., rubbing_verified=False,
+                          mask_image='candidate.jpg', mask_evidence_status='UNVERIFIED',
+                          clear_stone_image='clear.jpg', clear_stone_timestamp=102.)
+            with patch('audit_report.canvas.Canvas',return_value=spy), patch('audit_report.cv2.imread',wraps=cv2.imread) as images:
+                render_report(output,root,[dict(id=3)],[record],[],lambda p:'Unavailable')
+            used = {Path(call.args[0]).name for call in images.call_args_list}
+            self.assertEqual({'pickup.jpg','clear.jpg'}, used)
+            strings = ' '.join(call.args[2] for call in spy.drawString.call_args_list)
+            self.assertIn(when(101.25)+' | Grip trigger captured — Rubbing unverified',strings)
+            self.assertIn('Hand-clear stone fallback — Rubbed mark not confirmed',strings)
+
+    def test_empty_or_corrupt_images_leave_explicit_gaps_without_pillow_open(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);photo=root/'damaged.jpg';photo.write_bytes(b'')
+            output=root/'report.pdf';spy=Mock(wraps=Canvas(str(output)))
+            with patch('audit_report.canvas.Canvas',return_value=spy), \
+                 patch('PIL.Image.open',side_effect=AssertionError('must not invoke HEIF fallback')):
+                render_report(output,root,[dict(id=1,image=str(photo))],
+                    [dict(jewel_id=1,acid_detection_image=str(photo))],[],lambda p:'Unavailable')
+            strings=' '.join(call.args[2] for call in spy.drawString.call_args_list)
+            self.assertIn('Evidence image unreadable',strings)
+            self.assertEqual(b'',photo.read_bytes())
+            self.assertTrue(output.read_bytes().startswith(b'%PDF'))
+
+    @unittest.skipUnless(shutil.which('pdftotext'),'pdftotext required')
+    def test_oversized_audit_row_spans_pages_without_losing_tail(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);output=root/'report.pdf'
+            text=' '.join('evidence-token-'+str(i) for i in range(2000))+' END-OF-LONG-ROW'
+            spy=Mock(wraps=Canvas(str(output)))
+            with patch('audit_report.canvas.Canvas',return_value=spy):
+                render_report(output,root,[dict(id=1)],
+                    [dict(jewel_id=1,classification_roi_source=text)],[],lambda p:'Unavailable')
+            self.assertGreater(spy.showPage.call_count,3)
+            self.assertIn('END-OF-LONG-ROW',subprocess.check_output(['pdftotext',str(output),'-'],text=True))
+
     def test_provisional_recording_embeds_candidate_photo_without_assigning_identity(self):
-        from reportlab.lib.utils import ImageReader
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);photo=root/'J2.jpg'
             cv2.imwrite(str(photo),np.full((40,40,3),(30,150,220),np.uint8))
             record=dict(jewel_id=None,recording_candidate_id=2,recording_assignment='PROVISIONAL')
-            with patch('audit_report.ImageReader',wraps=ImageReader) as images:
+            with patch('audit_report.cv2.imread',wraps=cv2.imread) as images:
                 render_report(root/'report.pdf',root,[dict(id=2,image=str(photo))],[record],[],lambda p:'Unavailable')
-            self.assertGreaterEqual(sum(call.args[0]==str(photo) for call in images.call_args_list),2)
+            self.assertEqual(1,sum(call.args[0]==str(photo) for call in images.call_args_list))
             self.assertIsNone(record['jewel_id'])
+
+    def test_report_hides_unassigned_cycles_and_review_clips(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'report.pdf'
+            spy = Mock(wraps=Canvas(str(output)))
+            record = dict(cycle_id='test_unknown', jewel_id=None, recording_assignment='UNASSIGNED',
+                          recording_trigger={'pickup_id': '0:1'})
+            problems = [
+                dict(reason='camera_gap', start=100, end=101, count=1),
+                dict(reason='PICKUP_OWNERSHIP_UNVERIFIED', start=101, end=102, count=1,
+                     recording_assignment='UNASSIGNED', provisional_clip={'path': 'review.avi'}),
+            ]
+            with patch('audit_report.canvas.Canvas', return_value=spy):
+                render_report(output, root, [dict(id=1)], [dict(jewel_id=1), record],
+                              problems, lambda p: 'Unavailable')
+            strings = [call.args[2] for call in spy.drawString.call_args_list]
+            self.assertIn('J1', strings)
+            self.assertIn('camera_gap: 1.00 s, 1 observations.', strings)
+            for hidden in ('Unassigned', 'test_unknown', 'PICKUP_OWNERSHIP_UNVERIFIED', 'review.avi'):
+                self.assertFalse(any(hidden in line for line in strings))
 
     def test_verification_is_inside_evidence_panels_and_overlap_is_green(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -56,7 +122,7 @@ class ReportLayoutTests(unittest.TestCase):
             strings=[call.args[2] for call in spy.drawString.call_args_list]
             self.assertNotIn('VERIFIED SOP',strings)
             self.assertIn('JEWELS',strings)
-            self.assertIn('TEST CYCLES',strings)
+            self.assertIn('CONFIRMED TEST CYCLES',strings)
             self.assertIn('ACID CAPTURES',strings)
             self.assertIn(session_period(records),strings)
             self.assertIn('Start: '+when(200)+' | End: '+when(220)+' IST',strings)

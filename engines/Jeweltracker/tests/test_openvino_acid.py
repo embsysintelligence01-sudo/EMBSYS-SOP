@@ -1,10 +1,8 @@
-from pathlib import Path
 import unittest
 import numpy as np
 
 from acid_test.openvino_detector import OpenVINOAcidDetector
-from acid_test.onnx_detector import OnnxAcidDetector
-from acid_test.runtime import DETECTOR_PATH
+from acid_test.runtime import DETECTOR_PATH, load_acid_detector
 
 
 class OpenVINOAcidTests(unittest.TestCase):
@@ -19,18 +17,26 @@ class OpenVINOAcidTests(unittest.TestCase):
         self.assertEqual((150, 50, 250, 150), found[0].bbox)
         self.assertAlmostEqual(.7, found[0].confidence)
 
-    def test_active_onnx_session_runs_and_reuses_cpu_model(self):
-        self.assertEqual('acid_detector.onnx', DETECTOR_PATH.name)
-        detector = OnnxAcidDetector(DETECTOR_PATH)
-        session = detector.session
+    def test_single_class_decoder_does_not_compare_the_first_mask_coefficient(self):
+        raw = np.zeros((1, 37, 1), np.float32)
+        raw[0, :6, 0] = [320, 320, 160, 160, .7, .9]
+        found = OpenVINOAcidDetector.postprocess(raw, (320, 640, 3), 1, 0, 160, .30)
+        self.assertEqual((240, 80, 400, 240), found[0].bbox)
+        self.assertAlmostEqual(.7, found[0].confidence)
+
+    def test_active_stone_only_int8_session_runs_and_reuses_cpu_model(self):
+        self.assertEqual('stoneonlyacid_int8', DETECTOR_PATH.parent.name)
+        detector = load_acid_detector()
+        session = detector.compiled
         for _ in range(2):
             found, elapsed = detector.predict(np.zeros((360, 640, 3), np.uint8), .30)
             self.assertEqual([], found)
             self.assertGreaterEqual(elapsed, 0)
-        self.assertIs(session, detector.session)
-        self.assertEqual({0: 'acid'}, detector.names)
+        self.assertIs(session, detector.compiled)
+        self.assertEqual({0: 'Acid'}, detector.names)
+        self.assertTrue(detector.quantized)
+        self.assertEqual(640, detector.input_size)
         self.assertEqual(64, len(detector.model_sha256))
-        self.assertEqual(['CPUExecutionProvider'], session.get_providers())
 
 
 if __name__ == '__main__':

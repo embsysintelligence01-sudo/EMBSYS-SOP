@@ -1,5 +1,77 @@
 # Automatic packet sealing
 
+## Developer pickup and transfer modes
+
+Open setup without taking the camera immediately:
+
+```bash
+./development/run_engine.sh packet --manual-connect
+```
+
+The **Developer trigger** dropdown has four modes. Choose before **Connect**;
+the setting remains locked through capture, shutdown and evidence export.
+
+- **Current Logic** (default): preserved pickup and transfer implementation.
+  Production workers and the purity handoff continue to use this default.
+- **Purity-style Trigger**: provisional grip recording, positive departure and
+  movement confirmation, original-gallery identity recovery, and pickup latching.
+  Records packet interaction and supporting release/withdrawal states, without
+  enabling enhanced placement inference.
+- **Enhanced Landmark Transfer Logic**: the same pickup checks plus independently
+  tracked packet-relative boundary entry, grip release and hand withdrawal.
+  A complete supported sequence is labelled **Placed in packet — inferred**.
+- **Compare Only**: Current Logic drives all production pickup/placement outcomes;
+  enhanced logic runs as a shadow and writes a separate comparison audit. It
+  cannot start named pickups, replace evidence images or confirm placements.
+
+For an explicit automatic developer launch:
+
+```bash
+./development/run_engine.sh packet --trigger-mode "Enhanced Landmark Transfer Logic"
+```
+
+The optional rules reuse purity's `Home`/`home_view` exposed-bench test and the
+shared `pinch_measurement` hysteresis. Wide bangle grips also use normalized finger
+angles and fingertip geometry. `engines/purity/box_trigger.py` and the working
+purity-testing trigger are unchanged. No new model is introduced. The existing
+MediaPipe pass supplies both clearance masks and fresh, source-frame-matched
+landmarks; the trigger does not instantiate a second hand detector.
+
+A grip near currently visible gold, or a recently visible home now covered by a
+hand, starts provisional recording. Covered/missing gold alone never confirms a
+pickup. Verification needs the grip, same-hand movement and either positively
+observed jewel departure/movement or a persistently exposed empty home. Hand roles
+are learned dynamically: a relatively stable packet-supporting hand is separate
+from the hand that owns a verified pickup. Ambiguous crossings and multiple jewels
+remain uncertain. Gallery recovery reuses current identity results and permits at
+most one extra existing-gallery query per observation when ownership is unresolved.
+Experimental tracking can observe resting jewels anywhere in the saved testbed
+ROI instead of restricting remaining jewellery to its initial anchor windows.
+
+Independent per-trip states are `identity`, `pickup`, `transfer`, `interaction`,
+`entry`, `release`, and `placement`. A new jewel grip rearms recording even if the
+previous placement is unresolved. Release outside the packet, gold leaving with
+the withdrawing hand, long continuity gaps and empty-hand entry cannot become
+successful placements. Packet motion alone cannot stand in for hand approach or
+withdrawal. Short landmark gaps pause observations; hidden motion is not invented.
+Only the existing packet body is detected: boundary support is explicitly **not**
+proof of the physical mouth, release, or hidden contents.
+
+Enhanced evidence uses the recorder's actual four-second camera pre-roll (a
+bounded optional frame cache), not repeated video gap-fill frames. The first
+supported departure frame near the jewel's home is recovered with its own source
+timestamp. If unavailable, the PDF says **Actual pickup not observed** and leaves
+the pickup panel empty; a later packet-contact image is never substituted.
+Per-event pickup photographs are preserved beside the PDF. Anonymous/provisional
+events retain the raw recording for review without inventing a permanent ID.
+
+The navy/teal PDF pages remain in place; optional developer evidence pages list
+the independent states and uncertainty. `evidence.json` adds `trigger_mode`,
+`trigger_episodes`, `provisional_transfers`, `trigger_comparison`, and per-jewel
+pickup evidence. `transfer_diagnostics.jsonl` records shared hand counts, roles,
+events, source timestamps and the gallery query budget. Strip verification,
+packet-number capture and Finish / Save continue independently.
+
 ```bash
 ./run_packet_sealing.sh
 ```
@@ -92,35 +164,27 @@ a pending automatic restart.
    starting the next courier, without classifying either jewel inside the bag. The last
    jewel's clip continues until Finish/Save or session completion. Reset / Start
    Over saves the session before beginning again with fresh IDs.
-7. The **first validated strip detection** starts sealing instructions and
-   recording: “Remove the sealing strip.” This does not wait for recorded
-   pickups, inferred jewel placements, three strip observations, or a stationary
-   packet. The strip must pass the existing detector/filter and belong to an
-   observed packet region. Unknown/rejected candidates cannot start this stage.
-   Jewel statuses remain independent: unconfirmed pickups or placements are not
-   converted into inferred inside results. Their warnings remain visible.
-   The stage is retained through subsequent packet movement or detector dropouts.
-8. Strip removal needs five fresh absent-strip observations spanning at least
-   one second, with the currently detected packet settled and hands clear.
-   The same MediaPipe `hand_landmarker.task` used in purity supplies conservative
-   hand/wrist guard regions. Overlap at the packet resets removal progress;
-   distant hands do not block it. Counts and timestamps remain in PDF and JSON.
-   An empty bed or an off-camera
-   strip area cannot prove removal. Rejected strip candidates remain uncertain.
-9. Once strip removal is confirmed, mark **Sealed — inferred from strip removal**
-   and proceed to OCR even if jewel placement remains unconfirmed. No separate
-   closure model or further sealing wait is required. The PDF and JSON record
-   sealing separately from each jewel's outcome, flag all unconfirmed placements
-   for review, and retain their source recording. Sealing never verifies packet
-   contents. The sealing start timestamp is the first accepted strip detection.
-10. The camera and recording keep running. The operator is prompted to rotate
-    the packet and show its number inside the bench ROI. `pcnumber.onnx` detects
-    the rotated number region, which is rectified and read by PaddleOCR. Three
-    matching reads, each with at least 85% confidence, spanning at least one
-    second confirm the number and automatically save the session. Rotation itself
-    is not verified. Missing, clipped or multiple number regions cannot confirm.
-    If OCR fails or the operator finishes early, the sealed result is retained
-    and the report explicitly records that the packet number was not confirmed.
+7. The first validated strip-presence observation starts the strip-removal stage,
+   independently of jewel placement. The stage survives packet movement and
+   detector dropouts; absence progress requires new clear observations.
+8. The five-class ONNX classifier checks complete camera frames: **Back Side**,
+   **Mouth Open**, **Strip Present**, **Strip hidden**, and **sealed**. Backside,
+   hidden, open-mouth, missing and uncertain views never count as strip absence.
+   A confident Strip Present prediction also prevents absence confirmation.
+9. With hands clear and a visible, settled packet, five absent-strip observations
+   spanning one second confirm strip-removal inference. Alternatively, five
+   fresh **sealed** classifications spanning one second confirm sealing,
+   including when hands remain on the packet. A gap over 0.8 seconds or a
+   contradictory classifier state resets classifier votes. When hands are clear,
+   a strip detected by the strip model vetoes a sealed-classifier candidate.
+   Sealing does not verify packet contents or adhesive strength.
+10. Packet-number detection and OCR run from the first fresh camera frame,
+    independently of sealing and strip visibility. Three matching reads at 85%
+    confidence over at least one second confirm and retain the number and images.
+    The session completes automatically when both sealing and number are confirmed.
+    **Finish / Save** always stops capture without waiting for either result.
+    An incomplete sealing result records the final visibility reason in PDF/JSON;
+    an already confirmed sealing result and any captured number are retained.
 
 An opaque packet's contents are **inferred**, not directly inspected. This method
 also cannot distinguish a jewel hidden underneath the bag from one inside it
@@ -129,15 +193,40 @@ that the jewel was released or remained inside. Physical adhesive strength is no
 
 ## Sealing rule
 
-The application uses the verified strip-removal sequence as its sealing rule.
-The strip must first be seen on the stationary packet at the test bed. Then five
-fresh absent-strip observations spanning at least one second, with packet/body
-context and a settled packet clear of landmark hand overlap, confirm removal.
-Hand overlap is recorded in PDF and JSON and resets absence progress.
-Uncertain strip predictions
-cannot finish removal.
-This is process inference; pressing the adhesive flap shut is not directly
-measured. No closure weights or `PACKET_CLOSURE_CONFIG` are needed by the app.
+The classifier model is `models/sealing/classification/sealing.onnx`, with class
+order read from its adjacent `classes.json`. URL-encoded labels are decoded.
+`configs/sealing_classifier.json` controls the 25% confidence threshold, with no
+additional raw score-margin requirement. It matches the supplied `packet2.py`
+preprocessing: complete camera frame, PIL bilinear resize and black padding to
+320×320, RGB and ImageNet normalization. It never crops classification input to
+the bag detector's box.
+
+The live display uses EMA smoothing (`smoothing_alpha: 0.4`) and three stable
+observations before selecting or switching its label. `switch_confidence` is
+separately configurable and defaults to the requested 25%; `switch_margin`
+defaults to zero. The reference's 62%/14-point switching gates are not imposed.
+Motion above 4.5 pauses smoothing and evidence, followed by two cooldown frames.
+The first frame has no confirmation exemption. Duplicate timestamps, camera
+interruptions and stale frames cannot contribute evidence.
+
+The UI/PDF distinguish the current prediction, smoothed display and actual sealing
+result. A held display label never supplies sealing votes. Current backside,
+hidden, open-mouth and uncertain predictions block strip-absence verification
+immediately, regardless of a retained display label. Five fresh sealed predictions
+over one second are still needed after the initial display stabilization.
+
+Classification and sealing run while jewel IDs are still being assigned and do
+not require an accepted bag detection. Jewel identities and placement remain
+unassigned/unconfirmed until their own checks pass. Empty/tiny camera frames,
+model errors, nonfinite scores and uncertain predictions cannot confirm sealing. Hands may
+remain on the packet for the classifier route; strip removal still needs landmark
+hand clearance and a detected, settled packet. A missing five-class model blocks sealing
+verification while number capture and Finish / Save remain available.
+
+The PDF distinguishes **SEALED (CLASSIFIER)**, **SEALED (INFERRED)**, and
+**INCOMPLETE / REVIEW**, and includes classifier confidence, visibility counts,
+confirmation timestamps, hand state and the final incomplete reason. Earlier
+valid sealing evidence remains retained through subsequent rotation for OCR.
 
 ## Isolated PaddleOCR setup
 
@@ -155,10 +244,9 @@ recording continue independently. Set `PACKET_OCR_PYTHON` to use another compati
 OCR interpreter. Missing dependencies, timeouts and OCR errors remain visible;
 Finish / Save saves the available evidence without inventing a packet number.
 
-The first validated sealing-strip detection starts loading the number detector
-and PaddleOCR in the background. The UI shows OCR loading/readiness. Preparation
-does not read or confirm a number; three matching confident reads are still
-required after sealing completes.
+The first fresh session frame starts background preparation and number reading.
+The UI shows OCR loading/readiness. Three matching confident reads confirm the
+number, including before sealing completes or while the strip is hidden.
 
 The single PDF includes the confirmed number, confidence, capture time and crop.
 `packet_number_crop.jpg` and `packet_number_scene.jpg` are saved alongside the
@@ -208,12 +296,12 @@ clip-start rule. `outputs/<session>/` contains:
 
 - `report.pdf`: one visual session report for all jewels, with a session overview,
   Last updated time, per-jewel photos, pickup/placement/handoff times and video
-  links. Two jewels produce four pages: one overview with jewel cards and
+  links. The standard evidence pages include: one overview with jewel cards and
   packet number/OCR crop, then one page per jewel with its original thumbnail,
   recording link and three timestamped images (pickup, packet interaction, retained
   placement), followed by a sealed-packet page with the sealing-time image, start/end
-  timestamps and duration. Sealing starts after all placements and ends at confirmed
-  strip removal, before OCR. Every page carries the packet number. It uses Jewel Tracker's navy/teal audit style. No individual jewel PDFs
+  timestamps and duration. A classification details page records view counts,
+  hand state and the verification outcome. Sealing and OCR are independent. Every page carries the packet number. It uses Jewel Tracker's navy/teal audit style. No individual jewel PDFs
   or additional summary PDF are created for new sessions.
 - `J1.avi`, `J2.avi`, etc.: individual transfer clips linked from the shared PDF.
 - `packet_sealing.avi`: sealing/incomplete-session video. Ambiguous pickup

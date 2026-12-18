@@ -27,6 +27,8 @@ class JewelIdModel:
         self.ready = False
 
     def features(self, crops, batch=32):
+        from shared.inference.resources import resource_slot
+
         out = []
         for k in range(0, len(crops), batch):
             xs = []
@@ -37,11 +39,12 @@ class JewelIdModel:
                                         side - w - (side - w) // 2, cv2.BORDER_REPLICATE)
                 x = cv2.resize(sq, (224, 224), interpolation=cv2.INTER_AREA)[:, :, ::-1].astype(np.float32) / 255
                 xs.append(((x - self.mean) / self.std).transpose(2, 0, 1))
-            if self.session is not None:
-                f = self.session.run(None, {self.session.get_inputs()[0].name: np.stack(xs).astype(np.float32)})[0]
-            else:
-                with torch.inference_mode():
-                    f = self.net(torch.from_numpy(np.stack(xs))).numpy()
+            with resource_slot(self, 'identity_embedding'):
+                if self.session is not None:
+                    f = self.session.run(None, {self.session.get_inputs()[0].name: np.stack(xs).astype(np.float32)})[0]
+                else:
+                    with torch.inference_mode():
+                        f = self.net(torch.from_numpy(np.stack(xs))).numpy()
             out.append(f / np.linalg.norm(f, axis=1, keepdims=True).clip(1e-6))
         return np.concatenate(out)
 

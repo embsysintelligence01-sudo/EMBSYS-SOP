@@ -83,6 +83,8 @@ class PacketWorker(QThread):
             model_manager if model_manager is not None else UnifiedModelManager(self.wf_cfg)
         )
         self.frame_provider = frame_provider
+        self.operational_frame_at = 0.
+        self.operational_processed_at = 0.
         self.frame_interval_sec = max(0.005, float(frame_interval_sec))
         self.visualization = visualization
         self.pipe_cfg.visualization = visualization
@@ -279,6 +281,7 @@ class PacketWorker(QThread):
 
                 self.last_frame = frame.copy()
                 with self._lock:
+                    self.operational_frame_at = frame_captured_at or time.monotonic()
                     retry_stage = self._retry_stage
                     self._retry_stage = None
                 if retry_stage is not None:
@@ -300,6 +303,7 @@ class PacketWorker(QThread):
 
                 self.last_snapshot = snap
                 finished = time.monotonic()
+                self.operational_processed_at = finished
                 elapsed = finished - analysis_started
                 cadence = elapsed if last_analysis_finished is None else finished - last_analysis_finished
                 last_analysis_finished = finished

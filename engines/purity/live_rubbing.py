@@ -35,6 +35,9 @@ class StoneWatcher(threading.Thread):
         self.bbox = None
         self.found_t = 0.0
         self.running = True
+        self.observation = None
+        self.model_observation = None
+        self.last_error = None
 
     @property
     def present(self):
@@ -42,23 +45,42 @@ class StoneWatcher(threading.Thread):
 
     def run(self):
         last_ts, last_started = None, -1e9
+        anchor = None
+        motion_ts, current = None, None
         while self.running:
             if time.monotonic()-last_started < self.min_interval:
                 time.sleep(.005)
                 continue
             frame, ts = self.grabber.latest(copy_frame=False)
-            if frame is None or time.time() - ts > STONE_RESULT_MAX_AGE_S:
+            if frame is None or time.time() - ts > getattr(self, 'max_result_age', STONE_RESULT_MAX_AGE_S):
                 self.bbox, self.found_t = None, 0.0
                 time.sleep(0.005)
                 continue
             if ts == last_ts:
                 time.sleep(0.005)  # wait only when the camera has no new frame
                 continue
+            # During a verified stationary idle period, refresh at least every
+            # 400 ms. A changed image resumes the original 200 ms interval.
+            adaptive = getattr(self, 'adaptive_idle', None)
+            if adaptive is not None:
+                new_frame = motion_ts != ts
+                if new_frame:
+                    current = cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA)
+                    motion_ts = ts
+                if (anchor is not None and self.present and adaptive()
+                        and time.monotonic()-last_started < .4
+                        and cv2.absdiff(current, anchor).mean() < 1.):
+                    if new_frame and getattr(self.model, 'resources', None) is not None:
+                        self.model.resources.count('stone_idle_frame_deferred')
+                    time.sleep(.005)
+                    continue
+                anchor = current
             last_ts, last_started = ts, time.monotonic()
             try:
                 self.update(frame, captured_at=ts)
             except Exception as exc:
                 self.bbox, self.found_t = None, 0.0
+                self.last_error = str(exc)
                 write_log(f"STONE ERROR  OpenVINO prediction failed: {exc}")
             # Immediately take the newest frame; never queue frames or repeat one.
 
@@ -71,21 +93,28 @@ class StoneWatcher(threading.Thread):
         same_roi = ((roi is None and current_roi is None)
                     or (roi is not None and current_roi is not None
                         and np.array_equal(roi, current_roi)))
-        if time.time() - observed_at > STONE_RESULT_MAX_AGE_S or not same_roi:
+        stale = time.time() - observed_at > getattr(self, 'max_result_age', STONE_RESULT_MAX_AGE_S)
+        if stale or not same_roi:
             box = None
         self.bbox = box
         self.found_t = observed_at if box is not None else 0.0
+        detail = self.model_observation if box is not None else {}
+        self.observation = dict(detail or {}, bbox=box, timestamp=observed_at,
+                                confidence=(detail or {}).get('confidence', 0.),
+                                status='STALE' if stale else 'ROI_CHANGED' if not same_roi else 'DETECTED' if box is not None else 'MISSING')
+        self.last_error = None
 
     def model_box(self, frame, roi=None):
         """Highest-confidence stone detection whose centre lies in the ROI."""
         if self.model is None:
             return None
-        r = self.model.predict(frame, imgsz=640, conf=STONE_CONF, device=DEVICE, verbose=False)[0]
+        self.model_observation = None
+        r = self.model.predict(frame, imgsz=640, conf=STONE_CONF, device=DEVICE, verbose=False, return_masks=True)[0]
         if r.boxes is None or len(r.boxes) == 0:
             return None
         h, w = frame.shape[:2]
         best = None
-        for b, confidence in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy()):
+        for index, (b, confidence) in enumerate(zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy())):
             if confidence < STONE_CONF or not np.isfinite(b).all():
                 continue
             x1, y1, x2, y2 = np.clip(b, (0, 0, 0, 0), (w, h, w, h)).astype(int)
@@ -95,7 +124,15 @@ class StoneWatcher(threading.Thread):
             if roi is not None and cv2.pointPolygonTest(roi, centre, False) < 0:
                 continue
             if best is None or confidence > best[0]:
-                best = (float(confidence), (int(x1), int(y1), int(x2), int(y2)))
+                best = (float(confidence), (int(x1), int(y1), int(x2), int(y2)), index)
+        if best is not None:
+            from engines.purity.stone_geometry import segmentation_geometry
+            masks = getattr(r, 'masks', None)
+            data = getattr(masks, 'data', None) if masks is not None else None
+            mask = data[best[2]].cpu().numpy() if data is not None else None
+            quad, polygon = segmentation_geometry(mask, best[1])
+            self.model_observation = dict(confidence=best[0], quad=quad, polygon=polygon,
+                                          segmentation_available=mask is not None)
         return best[1] if best else None
 
 
@@ -127,13 +164,14 @@ def rubbing_evidence(polys, confs, frame_shape, stone):
         mask = np.zeros((y2 - y1, x2 - x1), np.uint8)
         cv2.fillPoly(mask, [(poly - (x1, y1)).astype(np.int32)], 1)
         raw = int(mask.sum())
-        if raw < RUB_MIN_MASK_PX:
+        minimum = max(1, RUB_MIN_MASK_PX*pixel_scale(frame_shape)**2)
+        if raw < minimum:
             continue
         on_stone = np.zeros_like(mask)
         on_stone[iy1-y1:iy2-y1, ix1-x1:ix2-x1] = mask[iy1-y1:iy2-y1, ix1-x1:ix2-x1]
         on_stone = largest_component(on_stone)
         n = int(on_stone.sum())
-        if n < RUB_MIN_MASK_PX or n / raw < RUB_MIN_INSIDE_RATIO:
+        if n < minimum or n / raw < RUB_MIN_INSIDE_RATIO:
             continue
         score = float(confidence) * (n / raw) * n
         if best is None or score > best[0]:
@@ -210,11 +248,11 @@ class RubbingObserver:
             self.suspend(ts)
             return
         ev = rubbing_evidence(polys, confs, frame_shape, stone)
-        self.judge(ev, ts)
+        self.judge(ev, ts, pixel_scale(frame_shape))
         if self.ev is not None:
             self.ev = dict(self.ev, timestamp=ts, frame=source_frame)
 
-    def judge(self, ev, ts):
+    def judge(self, ev, ts, distance_scale=1.):
         self.ev, self.rubbing, self.ts = ev, False, ts
         if ev is None:
             self.prev = None
@@ -223,7 +261,7 @@ class RubbingObserver:
         if self.motion_stone is not None:
             previous = self.motion_stone
             displacement = np.linalg.norm((stone[:2] + stone[2:] - previous[:2] - previous[2:]) / 2)
-            if box_iou(stone, previous) >= .95 and displacement <= RUB_STONE_JITTER_PX:
+            if box_iou(stone, previous) >= .95 and displacement <= RUB_STONE_JITTER_PX*distance_scale:
                 stone = previous
         self.motion_stone = stone
         size = np.maximum(stone[2:] - stone[:2], 1.)
@@ -237,6 +275,6 @@ class RubbingObserver:
         move = float(np.linalg.norm(point - previous[0]))
         self.moves.append((ts, move))
         recent = [distance for when, distance in self.moves if 0 <= ts - when < RUB_GAP_S][-RUB_MOVE_WINDOW:]
-        self.rubbing = (len(recent) == RUB_MOVE_WINDOW and max(recent) >= 1.2 * RUB_MOVE_PX
-                        and sum(recent) / RUB_MOVE_WINDOW >= .6 * RUB_MOVE_PX)
+        self.rubbing = (len(recent) == RUB_MOVE_WINDOW and max(recent) >= 1.2 * RUB_MOVE_PX*distance_scale
+                        and sum(recent) / RUB_MOVE_WINDOW >= .6 * RUB_MOVE_PX*distance_scale)
 

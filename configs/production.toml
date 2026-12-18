@@ -5,3 +5,6 @@ max_hosts = 2
 max_background = 2
 host = "127.0.0.1"
 port = 8765
+initialization_timeout = 45.0
+readiness_frame_max_age = 2.5
+preload_next = true

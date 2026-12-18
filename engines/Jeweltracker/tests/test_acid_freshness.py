@@ -79,7 +79,7 @@ class FreshnessTests(unittest.TestCase):
         self.assertFalse(np.any(history.mask))
         self.assertEqual('VISUALLY_CLEARED',history.events[-1]['status'])
 
-    def test_live_and_export_reject_unchanged_baseline_acid(self):
+    def test_live_and_export_keep_freshness_unverified_for_unchanged_patch(self):
         from test_sop_revision import monitor_case,snap
         with monitor_case() as (monitor,events):
             monitor.step(snap(100,held=1));a=monitor.active
@@ -91,11 +91,14 @@ class FreshnessTests(unittest.TestCase):
             monitor.journal.queue.join()
             monitor._acid_observation(100.5,a['id'],[OLD],(scene(acid=True),QUAD,True,True,False))
             monitor._verify_application(a,scene(acid=True),QUAD,100.55,True,True)
-            self.assertIsNone(a['acid_onset'])
+            self.assertEqual(100.5,a['acid_onset'])
+            self.assertEqual('UNVERIFIED',a['fresh_application_status'])
             monitor._finish(105.6);monitor.drain_finalization()
             record=monitor.tests[0]
-            self.assertFalse(record['capture_complete'])
-            self.assertIsNone(record['acid_onset'])
+            self.assertEqual(100.5,record['acid_onset'])
+            self.assertEqual('UNVERIFIED',record['fresh_application_status'])
+            self.assertEqual('REVIEW_REQUIRED',record['sop_review_status'])
+            self.assertIsNone(record['prediction'])  # The absent classifier is not replaced.
 
     def test_new_acid_elsewhere_keeps_model_output_and_saves_both_locations(self):
         with tempfile.TemporaryDirectory() as tmp:

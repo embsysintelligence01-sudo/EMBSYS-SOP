@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the controller unit; system scope requires root, desktop panel stays separate."""
+"""Install the controller unit with virtual or headless Arduino hardware."""
 
 from pathlib import Path
 import argparse, os, pwd, subprocess, sys
@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--user", action="store_true")
+    parser.add_argument("--hardware", choices=("virtual", "serial"), default="virtual")
     parser.add_argument(
         "--account",
         default=os.environ.get("SUDO_USER") or pwd.getpwuid(os.getuid()).pw_name,
@@ -28,6 +29,7 @@ def main():
         template.read_text()
         .replace("@ROOT@", str(ROOT))
         .replace("@USER@", args.account)
+        .replace("@HARDWARE@", args.hardware)
     )
     destination = (
         Path.home() / ".config/systemd/user"
@@ -42,8 +44,9 @@ def main():
     print("Installed:", destination)
     if args.user:
         print(
-            "For boot without desktop login, enable user lingering or install the system unit. No hardware was commissioned."
+            "For boot without desktop login, enable user lingering or install the system unit."
         )
+    print("For an existing running service, restart it when there is no active recording to apply the new unit.")
 
 
 if __name__ == "__main__":

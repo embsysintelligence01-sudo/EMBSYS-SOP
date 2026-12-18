@@ -154,25 +154,24 @@ class BackupVideoTests(unittest.TestCase):
                 self.assertEqual(1,len(first['worker']['cpus']))
             finally:worker.close()
 
-    def test_pending_backup_does_not_block_next_jewel(self):
+    def test_pending_recorded_recovery_does_not_block_next_jewel(self):
         import threading
         from test_sop_revision import monitor_case,snap
         entered=threading.Event();release=threading.Event()
         with monitor_case() as (monitor,events):
-            monitor.backup_config['enabled']=True
-            monitor.backup_worker=Mock()
+            save=monitor._save
             def analyze(*args):
                 entered.set()
                 release.wait(5)
-                return dict(status='REVIEW_REQUIRED',reason='Fixture lacks contact',timings={})
-            monitor.backup_worker.analyze.side_effect=analyze
+                return save(*args)
+            monitor._save=analyze
             monitor.step(snap(100,held=1))
             first=monitor.active
             monitor._finish(101)
             try:
                 self.assertTrue(entered.wait(3))
                 self.assertEqual([],monitor.tests)
-                self.assertTrue(any(k=='backup_pending' for k,_ in events))
+                self.assertFalse(any(k=='backup_pending' for k,_ in events))
                 monitor.step(snap(102,held=2))
                 self.assertEqual(2,monitor.active['jewel_id'])
                 self.assertNotEqual(first['id'],monitor.active['id'])
@@ -186,9 +185,6 @@ class BackupVideoTests(unittest.TestCase):
         from test_acid_application import DETECTION
         from acid_test.flow import pad_bbox
         with monitor_case() as (monitor,events):
-            monitor.backup_config['enabled']=True
-            monitor.backup_worker=Mock()
-            monitor.backup_worker.analyze.return_value=dict(status='REVIEW_REQUIRED',timings={})
             attempt,_=ConfirmedAcidCropTests().prepare(monitor)
             monitor._finish(106.1)
             monitor.drain_finalization()

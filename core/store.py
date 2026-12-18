@@ -51,6 +51,10 @@ class Store:
             kind TEXT NOT NULL,status TEXT NOT NULL,detail TEXT,updated TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY,digest TEXT NOT NULL,result TEXT NOT NULL,created TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,created TEXT NOT NULL,kind TEXT NOT NULL,data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS report_inputs(attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),event TEXT NOT NULL,updated TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS session_reports(session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+            status TEXT NOT NULL,path TEXT,digest TEXT,retries INTEGER NOT NULL DEFAULT 0,
+            next_retry REAL NOT NULL DEFAULT 0,error TEXT,detail TEXT NOT NULL DEFAULT '{}',updated TEXT NOT NULL);
         """)
 
     @contextmanager
@@ -149,7 +153,7 @@ class Store:
 
     def queue(self):
         return self.rows(
-            """SELECT a.*,s.loan_id,s.kind,s.pledge_id,s.linkage,
+            """SELECT a.*,s.loan_id,s.kind,s.pledge_id,s.linkage,s.created session_created,
             (SELECT id FROM attempts t WHERE t.activity_id=a.id ORDER BY ordinal DESC LIMIT 1) attempt_id
             FROM activities a JOIN sessions s ON s.id=a.session_id ORDER BY a.position"""
         )

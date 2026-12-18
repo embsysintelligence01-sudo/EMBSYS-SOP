@@ -16,8 +16,10 @@ import cv2
 import numpy as np
 from PyQt5 import QtCore
 
-from .runtime import TemporalMobileNet, latest_temporal_model_path, DETECTOR_PATH, LAB_ROOT, _sha256
-from .onnx_detector import OnnxAcidDetector, ACID_DETECTION_CONFIDENCE
+from .runtime import TemporalMobileNet, latest_temporal_model_path, DETECTOR_PATH, LAB_ROOT, _sha256, load_acid_detector
+from .onnx_detector import ACID_DETECTION_CONFIDENCE
+from .openvino_detector import detector_artifact_sha256
+from shared.inference.resources import native_threads
 from .sequence import AcidSequence
 from .flow import bbox_iou
 from acidphintegration.auto_sop import (
@@ -34,6 +36,9 @@ class AcidModelCache:
     def __init__(self):
         self._lock = threading.Lock()
         self._models = None
+        self._models_by_threads = {}
+        self._classifier_warmed = set()
+        self.classifier_initialization = {}
         self._ph_model = None
         self.detector_sha256 = None
 
@@ -50,18 +55,30 @@ class AcidModelCache:
                 self._ph_model = model
             return self._ph_model
 
-    def get(self):
+    def get(self, *, warm_classifier=True):
         with self._lock:
-            if self._models is None:
-                detector = OnnxAcidDetector(DETECTOR_PATH)
+            threads = native_threads(2)
+            loaded = threads not in self._models_by_threads
+            if threads not in self._models_by_threads:
+                detector = load_acid_detector()
                 classifier = TemporalMobileNet(latest_temporal_model_path())
                 # Synthetic warm-up only. Live inference runs during a
                 # confirmed rubbed jewel's test and its cleanup handoff.
                 blank = np.zeros((320, 320, 3), dtype=np.uint8)
                 detector.predict(blank, ACID_DETECTION_CONFIDENCE)
-                classifier.predict([blank], [blank], [blank])
-                self.detector_sha256 = detector.model_sha256
-                self._models = detector, classifier
+                self._models_by_threads[threads] = detector, classifier
+            self._models = self._models_by_threads[threads]
+            warmup = None
+            if warm_classifier and threads not in self._classifier_warmed:
+                blank = np.zeros((320, 320, 3), dtype=np.uint8)
+                warmup = self._models[1].predict([blank], [blank], [blank])
+                self._classifier_warmed.add(threads)
+            self.classifier_initialization = dict(
+                model_loaded=loaded, load_ms=getattr(self._models[1], 'load_ms', None) if loaded else 0,
+                warmup_inference_calls=int(warmup is not None),
+                warmup_inference_ms=warmup.get('inference_ms') if isinstance(warmup, dict) else None,
+            )
+            self.detector_sha256 = self._models[0].model_sha256
             return self._models
 
 
@@ -69,6 +86,8 @@ class AcidModelCache:
         """Release cached runtimes after every testing consumer has stopped."""
         with self._lock:
             self._models = self._ph_model = None
+            self._models_by_threads.clear()
+            self._classifier_warmed.clear()
             self.detector_sha256 = None
 
 
@@ -254,6 +273,7 @@ class AcidTestThread(QtCore.QThread):
             raise RuntimeError('Stone moved; target retained. Repeat the acid test with a still stone')
 
     def run(self):
+        baseline_checks = None
         try:
             if self.ph_verification_enabled:
                 if not self.verify_ph_paper() or self.cancelled.is_set():
@@ -274,6 +294,26 @@ class AcidTestThread(QtCore.QThread):
             if self.cancelled.is_set():
                 return
             seq = AcidSequence(self.context['stone'], self.context['streak'], self.duration)
+            from engines.purity.baseline_hands import BaselineHandChecks
+            from engines.purity.acid_freshness import footprint
+            from engines.purity.acid_application import acid_roi_support
+            baseline_checks = BaselineHandChecks()
+            x1, y1, x2, y2 = self.context['stone']
+            baseline_quad = np.float32([[x1,y1],[x2,y1],[x2,y2],[x1,y2]])
+            baseline_observations = {}
+
+            def observe_baseline(image, source):
+                baseline_observations[source] = baseline_checks.request(image, baseline_quad, source)
+                while len(baseline_observations)>20:
+                    baseline_observations.pop(next(iter(baseline_observations)))
+
+            def valid_baseline(image, source):
+                support = acid_roi_support(footprint(seq.reaction_bbox, baseline_quad))
+                check = baseline_observations.get(source)
+                return baseline_checks.reason(check, support, wait=False) is None
+
+            seq.baseline_observer = observe_baseline
+            seq.baseline_validator = valid_baseline
             if self.context.get('roi_mask') is not None:
                 seq.streak_mask = (self.context['roi_mask'] > 0).astype(np.uint8)*255
             last_ts, last_fresh, last_detection, last_progress = None, time.monotonic(), -1e9, -1e9
@@ -294,6 +334,7 @@ class AcidTestThread(QtCore.QThread):
                         self.cancelled.wait(0.01)
                         continue
                     last_ts, last_fresh = ts, now
+                    frame_source = now
                     self.check_frozen_stone()
                     seq.push(frame, now)
                     if len(seq.observation_frames) != preview_count:
@@ -306,12 +347,13 @@ class AcidTestThread(QtCore.QThread):
                             self.crop_ready.emit(self.payload(crop=crop))
                     if future is not None and future.done():
                         detections, _ = future.result()
-                        seq.accept_detections(detections, now)
+                        seq.accept_detections(detections, detection_source)
                         # Buffer decoding can take seconds. Progress must use
                         # the same fresh time base as the observation window.
                         now = time.monotonic()
                         future = None
-                    if seq.state == 'WAIT_FOR_ACID' and future is None and now - last_detection >= 0.2:
+                    if seq.state in ('BASELINE', 'WAIT_FOR_ACID') and future is None and now - last_detection >= 0.2:
+                        detection_source = frame_source
                         future = pool.submit(detector.predict, frame.copy(), ACID_DETECTION_CONFIDENCE)
                         last_detection = now
                     if seq.state != 'PROCESSING' and (seq.state != last_phase or now - last_progress >= 0.1):
@@ -330,6 +372,9 @@ class AcidTestThread(QtCore.QThread):
         except Exception as exc:
             if not self.cancelled.is_set():
                 self.failed.emit(self.payload(message=str(exc), traceback=traceback.format_exc()))
+        finally:
+            if baseline_checks is not None:
+                baseline_checks.close()
 
     def save_capture(self, seq, prediction):
         if (self.ph_verification is None or (self.ph_verification_enabled
@@ -346,10 +391,13 @@ class AcidTestThread(QtCore.QThread):
             'batch_id': self.context['batch_id'], 'jewel_id': self.jewel_id,
             'prediction': prediction, 'actual_label': None,
             'acid_grade': self.acid_grade, 'observation_seconds': self.duration,
-            'baseline_seconds': seq.baseline_seconds, 'capture_fps': 5, 'transition_fps': 15,
+            'baseline_seconds': seq.baseline_capture.get('baseline_capture_available_seconds', 0.),
+            'baseline_requested_seconds': seq.baseline_seconds,
+            **seq.baseline_capture,
+            'capture_fps': 5, 'transition_fps': 15,
             'camera_shape': list(seq.shape), 'stone_bbox': list(seq.stone), 'streak_bbox': list(seq.streak),
-            'detector_model': DETECTOR_PATH.name,
-            'detector_sha256': self.models.detector_sha256 or _sha256(DETECTOR_PATH),
+            'detector_model': str(DETECTOR_PATH),
+            'detector_sha256': self.models.detector_sha256 or detector_artifact_sha256(DETECTOR_PATH),
             'detector_bbox': list(seq.detector_bbox), 'reaction_bbox': list(seq.reaction_bbox),
             'detector_confidence': seq.detector_confidence,
             'record_path': str(final / 'manifest.json'),
@@ -387,7 +435,7 @@ class AcidTestThread(QtCore.QThread):
                     raise RuntimeError('Could not save acid preview')
                 record['acid_preview'] = 'acid_preview.png'
             for name, frames, offsets in (
-                ('baseline', seq.baseline_frames, None),
+                ('baseline', seq.baseline_frames, seq.baseline_offsets),
                 ('transition', seq.transition_frames, seq.transition_offsets),
                 ('observation', seq.observation_frames, seq.observation_offsets),
             ):

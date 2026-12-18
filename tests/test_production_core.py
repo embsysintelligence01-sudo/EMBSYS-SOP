@@ -81,6 +81,40 @@ class CoreTests(unittest.TestCase):
             self.command("START")
         self.assertEqual(len(self.store.rows("SELECT * FROM attempts")), 1)
 
+    def test_late_purity_finalization_does_not_close_sealing_host(self):
+        self.controller.enqueue("LATE", ["purity", "packet"])
+        self.command("START")
+        self.event("running")
+        owner = self.host
+        purity_attempt = self.attempt
+        self.command("STOP")
+        self.event("released")
+        self.command("START")
+        self.event("running")
+        packet_attempt = self.attempt
+        self.command("STOP")
+        self.event("released")
+        # Both acquisitions have stopped, but sealing export is still draining.
+        self.controller.engine_event(
+            owner,
+            dict(
+                event="finished",
+                attempt_id=purity_attempt,
+                evidence_status="INCOMPLETE",
+            ),
+        )
+        self.assertFalse(owner.closed)
+        self.assertIs(self.controller.hosts[owner.session_id], owner)
+        self.controller.engine_event(
+            owner,
+            dict(
+                event="finished",
+                attempt_id=packet_attempt,
+                evidence_status="INCOMPLETE",
+            ),
+        )
+        self.assertTrue(owner.closed)
+
     def test_parallel_start_admits_one(self):
         self.controller.enqueue("GL1", ["releasing"])
 

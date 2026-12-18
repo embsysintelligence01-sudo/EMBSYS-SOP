@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from shared.paths import PURITY_DATA
-from model_registry import model_path, asset_dir
+from model_registry import asset_dir
 import hashlib
 import json
 import os
@@ -46,7 +46,8 @@ if str(PURITY_ROOT) not in sys.path:
     sys.path.insert(0, str(PURITY_ROOT))
 
 from acid_test.flow import bbox_iou, pad_bbox  # noqa: E402
-from acid_test.onnx_detector import OnnxAcidDetector, ACID_DETECTION_CONFIDENCE  # noqa: E402
+from acid_test.onnx_detector import ACID_DETECTION_CONFIDENCE  # noqa: E402
+from acid_test.runtime import DETECTOR_PATH, load_acid_detector  # noqa: E402
 
 from acid_test.analyzer import median_frame  # noqa: E402
 from acid_test.analyzer_v2 import analyze_sequence_v2  # noqa: E402
@@ -59,7 +60,6 @@ from acid_test.model_training.session_dataset import (  # noqa: E402
 from acid_test.storage import LABELS, TemporalDatasetStore  # noqa: E402
 
 
-DETECTOR_PATH = model_path("purity.acid_detector")
 DATASET_ROOT = LAB_ROOT / "dataset"
 MODEL_TRAINING_ROOT = LAB_ROOT / "model_training"
 MODEL_ARTIFACTS_ROOT = asset_dir("temporal")
@@ -199,8 +199,8 @@ class AcidWorker(QThread):
 
     def run(self) -> None:
         try:
-            detector = OnnxAcidDetector(DETECTOR_PATH)
-            self.ready.emit(f"{DETECTOR_PATH.name} ready (CPU)")
+            detector = load_acid_detector()
+            self.ready.emit(f"{DETECTOR_PATH.parent.name} ready (CPU)")
             while True:
                 with self._condition:
                     while self._pending is None and not self._stopping:

@@ -27,6 +27,31 @@ class FakeAdapter:
 
 
 class VirtualPanelTests(unittest.TestCase):
+    def test_lcd_uses_only_operational_instructions(self):
+        adapter = FakeAdapter()
+        adapter.state.update(
+            state="RUNNING",
+            current=dict(loan_id="DEMO", engine="purity"),
+            next=None,
+            instruction="INITIALIZING JEWELS — DO NOT MOVE JEWELS",
+            health=dict(prediction="NON-GOLD", evidence_status="VERIFIED"),
+            leds=dict(ready=False, running=True, fault=False, blink=True),
+        )
+        panel = Panel(adapter)
+        panel.show()
+        self.wait(lambda: "INITIALIZING JEWELS" in panel.lcd.text())
+        self.assertNotIn("NON-GOLD", panel.lcd.text())
+        self.assertNotIn("VERIFIED", panel.lcd.text())
+        self.assertNotIn("#29985a", panel.leds["ready"].styleSheet())
+        adapter.state.update(
+            instruction="READY - PROCEED",
+            leds=dict(ready=True, running=True, fault=False, blink=False),
+        )
+        self.wait(lambda: "READY - PROCEED" in panel.lcd.text())
+        self.assertIn("#29985a", panel.leds["ready"].styleSheet())
+        panel.close()
+        APP.processEvents()
+
     def wait(self, predicate):
         until = time.monotonic() + 3
         while time.monotonic() < until:

@@ -215,15 +215,31 @@ class ApplicationVerificationTests(unittest.TestCase):
         self.assertTrue(best['bbox'][0]<150)  # original supported source, not the moved frame
         self.assertIsNone(verifier().observe(moved,QUAD+[20,15],10.04))
 
-    def test_baseline_patch_and_unrelated_patch_cannot_confirm(self):
+    def test_unchanged_patch_can_progress_without_claiming_fresh_application(self):
         v=AcidApplicationVerifier(normalized(scene(acid=True),QUAD),footprint(DETECTION['bbox'],QUAD))
         v.offer(scene(acid=True),QUAD,DETECTION,10)
         self.assertIsNone(v.observe(scene(acid=True),QUAD,10))
-        self.assertIsNone(v.observe(scene(acid=True),QUAD,10.04))
-        self.assertEqual('NO_NEW_PATCH_SINCE_BASELINE',v.pending[0]['reason'])
+        _,best=v.observe(scene(acid=True),QUAD,10.04)
+        self.assertEqual(0,best['patch_changed_fraction'])
+        self.assertEqual('UNVERIFIED',best['fresh_application_status'])
+        self.assertTrue(best['freshness_warning'])
         v=verifier();v.offer(needle(),QUAD,DETECTION,10)
         other=scene();other[105:135,180:195]=(0,255,0)
         for t in (10.1,10.2):self.assertIsNone(v.observe(other,QUAD,t))
+
+    def test_sub_majority_change_does_not_block_persistent_patch_or_alter_baseline(self):
+        before=scene(acid=True);after=before.copy()
+        after[107:115,128:143]=(0,170,0)
+        baseline=normalized(before,QUAD)
+        v=AcidApplicationVerifier(baseline,np.zeros((256,256),np.uint8),baseline_timestamp=8)
+        v.offer(after,QUAD,DETECTION,10)
+        self.assertIsNone(v.observe(after,QUAD,10))
+        _,best=v.observe(after,QUAD,10.04)
+        self.assertGreater(best['patch_changed_fraction'],0)
+        self.assertLess(best['patch_changed_fraction'],.5)
+        self.assertEqual('UNVERIFIED',best['fresh_application_status'])
+        self.assertEqual(8,v.baseline_timestamp)
+        np.testing.assert_array_equal(baseline,v.baseline)
 
 
 class ApplicationFlowTests(unittest.TestCase):

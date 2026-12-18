@@ -1,6 +1,8 @@
 from __future__ import annotations
 from shared.paths import PURITY_DATA
+from shared.inference.resources import native_threads
 from model_registry import model_path, asset_dir
+from contextlib import nullcontext
 import hashlib
 import time
 from pathlib import Path
@@ -10,10 +12,15 @@ import onnxruntime as ort
 from .model_training.session_dataset import CLASSES as TEMPORAL_CLASSES, NORMALIZATION_MEAN, NORMALIZATION_STD, prepare_temporal_triplet
 
 LAB_ROOT = PURITY_DATA/'acid_test'
-DETECTOR_PATH = model_path("purity.acid_detector")
+DETECTOR_PATH = model_path("purity.acid_detector_int8")
 MODEL_ARTIFACTS_ROOT = asset_dir("temporal")
 GOLD_CONFIDENCE = 0.85
 GENERAL_CONFIDENCE = 0.65
+
+
+def load_acid_detector():
+    from engines.purity.acid.openvino_detector import OpenVINOAcidDetector
+    return OpenVINOAcidDetector(DETECTOR_PATH)
 
 
 def classify_probabilities(values):
@@ -45,10 +52,11 @@ def latest_temporal_model_path():
 
 class TemporalMobileNet:
     def __init__(self, path: Path):
+        loaded_at = time.perf_counter()
         self.path = path
         self.sha256 = _sha256(path)
         options = ort.SessionOptions()
-        options.intra_op_num_threads = 2
+        options.intra_op_num_threads = native_threads(2)
         options.inter_op_num_threads = 1
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
         options.add_session_config_entry("session.inter_op.allow_spinning", "0")
@@ -62,19 +70,29 @@ class TemporalMobileNet:
         if output_info.name != "logits" or output_info.shape[-1] != len(TEMPORAL_CLASSES):
             raise RuntimeError("Temporal MobileNet output contract is incompatible")
 
-    def predict(
-        self,
-        baseline_frames: list[np.ndarray],
-        transition_frames: list[np.ndarray],
-        observation_frames: list[np.ndarray],
-    ) -> dict[str, Any]:
-        triplet = prepare_temporal_triplet(
-            baseline_frames, transition_frames, observation_frames
-        ).astype(np.float32) / 255.0
+        self.load_ms = (time.perf_counter() - loaded_at) * 1000
+
+    @staticmethod
+    def prepare(baseline_frames, transition_frames, observation_frames):
+        return prepare_temporal_triplet(baseline_frames, transition_frames, observation_frames)
+
+    def predict(self, baseline_frames, transition_frames, observation_frames):
+        started = time.perf_counter()
+        triplet = self.prepare(baseline_frames, transition_frames, observation_frames)
+        return self.predict_prepared(triplet, summary_ms=(time.perf_counter() - started) * 1000)
+
+    def predict_prepared(self, triplet, *, summary_ms=0.0, resources=None):
+        preprocessing = time.perf_counter()
+        triplet = triplet.astype(np.float32) / 255.0
         triplet = (triplet - NORMALIZATION_MEAN) / NORMALIZATION_STD
         tensor = np.ascontiguousarray(triplet.transpose(0, 3, 1, 2)[None])
+        preprocess_ms = summary_ms + (time.perf_counter() - preprocessing) * 1000
         started = time.perf_counter()
-        logits = self.session.run(["logits"], {"temporal_triplet": tensor})[0]
+        cpu = time.thread_time()
+        with resources.measure('reaction_model_inference') if resources else nullcontext():
+            logits = self.session.run(["logits"], {"temporal_triplet": tensor})[0]
+        inference_ms = (time.perf_counter() - started) * 1000
+        inference_caller_cpu_ms = (time.thread_time() - cpu) * 1000
         shifted = logits - np.max(logits, axis=1, keepdims=True)
         probabilities = np.exp(shifted)
         probabilities /= np.sum(probabilities, axis=1, keepdims=True)
@@ -92,6 +110,10 @@ class TemporalMobileNet:
                 name: float(values[position])
                 for position, name in enumerate(TEMPORAL_CLASSES)
             },
+            "inference_calls": 1,
+            "inference_ms": inference_ms,
+            "inference_caller_cpu_ms": inference_caller_cpu_ms,
+            "preprocessing_ms": preprocess_ms,
             "latency_ms": (time.perf_counter() - started) * 1000.0,
         }
 

@@ -13,6 +13,7 @@ class PurityView:
         self.seen = {}
         self.log_sequence = 0
         self.stones = {}
+        self.reference_provisional=False
         window.hand_model_status.setText("Hand model: waiting for worker status")
 
     def picture(self, label, image, maximum=(360, 150)):
@@ -24,6 +25,7 @@ class PurityView:
             )
 
     def stone_picture(self, kind, payload):
+        if kind=='baseline':self.reference_provisional=bool(payload.get('reference_provisional'))
         image = decode_image(payload.get("image"))
         if image is not None:
             self.stones[kind] = (image, payload.get("timestamp", 0))
@@ -45,6 +47,8 @@ class PurityView:
                 + time.strftime("%H:%M:%S", time.localtime(timestamp))
             )
         painter.end()
+        if 'baseline' in self.stones and self.reference_provisional:
+            labels.append('PROVISIONAL — rubbing end unconfirmed')
         self.window.before_preview.setPixmap(
             canvas.scaled(
                 480, 140, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation
@@ -55,12 +59,25 @@ class PurityView:
     def event(self, p):
         w = self.window
         kind = p["kind"]
+        if kind=='tracking_performance':
+            from engines.purity.tracking_optimization import diagnostics_text
+            w.tracking_performance.setText(diagnostics_text(p['data']))
+        if kind=='reaction_classification':w.show_reaction_result(p)
+        if kind == 'begin':
+            self.multi_region_token=p.get('token')
+            w.multi_region_status.setText('Multi-region testing: '+p.get('acid_testing_mode','waiting for observations'))
+        multi = p.get('data') if kind == 'multi_region' else (p.get('record') or {}).get('multi_region')
+        if multi and p.get('token')==getattr(self,'multi_region_token',p.get('token')):
+            from engines.purity.multi_region import diagnostic_text
+            w.multi_region_status.setText(diagnostic_text(multi))
         if "completed" in p:
             w.done_label.setText(
                 " | ".join(f"J{jid} DONE" for jid in p["completed"])
                 or "Completed jewels: none"
             )
-        if kind == "hand_model":
+        if kind == "activity_status":
+            w.activity_status_label.setText(p['message'])
+        elif kind == "hand_model":
             w.hand_model_status.setText(p["message"])
             w.hand_model_status.setToolTip(p.get("detail", ""))
         elif kind == "storage":
@@ -87,6 +104,7 @@ class PurityView:
         elif kind in ("reference", "baseline"):
             self.stone_picture(kind, p)
         elif kind == "begin":
+            self.reference_provisional=False
             w.contact_preview.clear()
             w.rub_preview.clear()
             self.stones.pop("baseline", None)
@@ -125,7 +143,6 @@ class PurityView:
             )
             w.rub_instruction.setText(
                 text
-                + " Acid baseline capture has started."
                 + (
                     " Previous acid overlap: contamination possible."
                     if p.get("contamination_possible")
@@ -202,8 +219,7 @@ class PurityView:
                     )
                 )
                 w.acid_instruction.setText(
-                    "No acid result generated. "
-                    + record["close_reason"]
+                    self.tracker.material_result_text(record,self.tracker.prediction_text)
                     + ". Audit evidence saved."
                 )
 
@@ -237,6 +253,12 @@ class PurityView:
                 text = "Provisional\n" + text
             self.window.table.item(index, 4).setText(text)
         diagnostic = data.get("purity", {})
+        if diagnostic.get("stone_initialization"):
+            from engines.purity.stone_geometry import diagnostic_text
+
+            self.window.stone_readiness_label.setText(
+                diagnostic_text(diagnostic["stone_initialization"])
+            )
         if diagnostic.get("directory"):
             self.window.recordings_location.setText(
                 "Recordings saved automatically to: " + diagnostic["directory"]

@@ -52,7 +52,7 @@ class SharedGoldTests(unittest.TestCase):
             self.assertIs(worker.model,shared.return_value)
             self.assertEqual(worker.stone_box,rubbing.call_args.args[0])
             self.assertEqual(tracker.MODEL_PATH,tracker.RUB_GOLD_MODEL_PATH)
-            self.assertEqual('gold_int8.xml',Path(tracker.MODEL_PATH).name)
+            self.assertEqual(('small_jewel int8', 'best.xml'),Path(tracker.MODEL_PATH).parts[-2:])
 
     def test_real_full_frame_model_output_is_reused_for_stone_masking(self):
         model=tracker.SharedGoldModel()

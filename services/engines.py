@@ -10,6 +10,8 @@ from core.store import uid
 
 
 class EngineProcess:
+    supports_prepare = True
+
     def __init__(self, controller, activity):
         self.controller = controller
         self.session_id = activity["session_id"]

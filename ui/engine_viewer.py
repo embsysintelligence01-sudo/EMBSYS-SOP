@@ -64,6 +64,10 @@ def main():
             control.blockSignals(True)
             control.setEnabled(False)
 
+    if args.engine == 'purity':
+        window.multi_region_mode.setToolTip(
+            'This controller diagnostics window is read only. Change the mode in the separate Jewel Guard development window; disconnecting this viewer cannot change the worker mode.')
+
     def refresh():
         if (args.directory / "closed.json").exists():
             window.close()

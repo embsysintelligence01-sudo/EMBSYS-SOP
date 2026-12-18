@@ -135,6 +135,8 @@ class AcidMaskTests(unittest.TestCase):
     def sequence(self, mask):
         seq = AcidSequence((0,0,160,100), (30,20,120,80), .1, baseline_seconds=0,
                            clock=lambda:1., streak_mask=mask)
+        # The dry anchor must precede the first acid source frame.
+        seq.push(np.full((100,160,3), 80, np.uint8), -.2)
         seq.push(np.full((100,160,3), 80, np.uint8), 0.)
         return seq
 
@@ -166,6 +168,7 @@ class AcidMaskTests(unittest.TestCase):
         mask[30:50,40:60] = 255
         seq = AcidSequence((0,0,160,100), (40,30,60,50), .1, baseline_seconds=0,
                            clock=lambda:1., streak_mask=mask)
+        seq.push(np.full((100,160,3), 80, np.uint8), -.2)
         seq.push(np.full((100,160,3), 80, np.uint8), 0.)
         spreading = Detection((40,20,150,80), .95)
         for i in range(2):
@@ -622,6 +625,7 @@ class TargetReadinessTests(unittest.TestCase):
         mask[30:60,40:70] = 255
         seq = AcidSequence((10,10,150,90),(40,30,70,60),.1,baseline_seconds=0,
                            clock=lambda:1.,streak_mask=mask)
+        seq.push(frame,-.2)
         seq.push(frame,0.)
         for i in range(3):
             seq.accept_detections([Detection((42,32,68,58),.95)],.1*i)
@@ -689,8 +693,10 @@ class TargetReadinessTests(unittest.TestCase):
                 thread.failed.connect(failed.append)
                 with tempfile.TemporaryDirectory() as directory, \
                      patch('acid_test.integration.LAB_ROOT',Path(directory)), \
+                     patch('engines.purity.baseline_hands.BaselineHandChecks') as hand_checks, \
                      patch('acid_test.integration.AcidSequence',side_effect=lambda a,b,c:AcidSequence(a,b,.12,.1)), \
                      patch.object(AcidTestThread,'verify_ph_paper',autospec=True,side_effect=verify) as ph:
+                    hand_checks.return_value.reason.return_value=None
                     thread.start()
                     deadline=time.monotonic()+6
                     while thread.isRunning() and time.monotonic()<deadline:

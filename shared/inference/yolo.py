@@ -1,4 +1,6 @@
 """Bounded OpenVINO execution for the supplied jewellery and mark exports."""
+from shared.inference.resources import openvino_cpu_config
+from contextlib import nullcontext
 from model_registry import model_path, resolve_model
 from pathlib import Path
 import threading
@@ -40,35 +42,35 @@ class OpenVINOYolo:
         self.quantized = any(op.get_type_name() == 'FakeQuantize' for op in model.get_ops())
         if not self.quantized:
             raise ValueError(f'Expected the supplied quantized INT8 model: {self.path}')
-        self.compiled = core.compile_model(model, 'CPU', {
-            'PERFORMANCE_HINT': 'LATENCY', 'INFERENCE_NUM_THREADS': 2,
-            'NUM_STREAMS': 1, 'ENABLE_CPU_PINNING': False,
-        })
+        self.compiled = core.compile_model(model, 'CPU', openvino_cpu_config())
         self.outputs = list(self.compiled.outputs)
         self.letterbox = LetterBox((imgsz, imgsz), auto=False)
         self.lock = threading.Lock()
 
     def predict(self, source, imgsz=None, conf=.25, device='cpu', verbose=False,
-                stream=False, iou=.7, max_det=300):
+                stream=False, iou=.7, max_det=300, profile=None):
         if device != 'cpu' or stream or (imgsz is not None and imgsz != self.imgsz):
             raise ValueError(f'INT8 execution requires CPU, stream=False, imgsz={self.imgsz}')
-        padded = self.letterbox(image=source)
-        tensor = np.ascontiguousarray(padded[:, :, ::-1].transpose(2, 0, 1)[None], dtype=np.float32)
-        tensor /= 255.
+        with profile('gold_preprocess') if profile else nullcontext():
+            padded = self.letterbox(image=source)
+            tensor = np.ascontiguousarray(padded[:, :, ::-1].transpose(2, 0, 1)[None], dtype=np.float32)
+            tensor /= 255.
         with self.lock:
-            outputs = self.compiled([tensor])
+            with profile('gold_openvino') if profile else nullcontext():
+                outputs = self.compiled([tensor])
             raw = torch.from_numpy(outputs[self.outputs[0]].copy())
             proto = (torch.from_numpy(outputs[self.outputs[1]][0].copy())
                      if self.task == 'segment' else None)
-        pred = nms.non_max_suppression(raw, conf, iou, nc=1, max_det=max_det)[0]
-        masks = None
-        if len(pred):
-            if proto is not None:
-                masks = ops.process_mask(proto, pred[:, 6:], pred[:, :4],
-                                         (self.imgsz, self.imgsz), upsample=True)
-                keep = masks.amax((-2, -1)) > 0
-                pred, masks = pred[keep], masks[keep]
-            pred[:, :4] = ops.scale_boxes((self.imgsz, self.imgsz), pred[:, :4], source.shape)
+        with profile('gold_postprocess') if profile else nullcontext():
+            pred = nms.non_max_suppression(raw, conf, iou, nc=1, max_det=max_det)[0]
+            masks = None
+            if len(pred):
+                if proto is not None:
+                    masks = ops.process_mask(proto, pred[:, 6:], pred[:, :4],
+                                             (self.imgsz, self.imgsz), upsample=True)
+                    keep = masks.amax((-2, -1)) > 0
+                    pred, masks = pred[keep], masks[keep]
+                pred[:, :4] = ops.scale_boxes((self.imgsz, self.imgsz), pred[:, :4], source.shape)
         return [Results(source, path=self.path, names=self.names, boxes=pred[:, :6], masks=masks)]
 
 

@@ -35,6 +35,7 @@ class PurityDiagnostics:
     KINDS = frozenset(
         (
             "status",
+            "activity_status",
             "report",
             "residue",
             "storage",
@@ -50,6 +51,9 @@ class PurityDiagnostics:
             "acid_detection",
             "captured",
             "result",
+            "multi_region",
+            "tracking_performance",
+            "reaction_classification",
         )
     )
 
@@ -74,6 +78,7 @@ class PurityDiagnostics:
                 "captured",
                 "result",
                 "phase",
+                "multi_region",
             ):
                 self.workflow.pop(old, None)
         # Retain small display fields only, never arbitrary masks/full video arrays.
@@ -81,6 +86,9 @@ class PurityDiagnostics:
             k: plain(payload[k])
             for k in (
                 "kind",
+                "token",
+                "acid_test_id",
+                "acid_testing_mode",
                 "message",
                 "detail",
                 "status",
@@ -96,6 +104,9 @@ class PurityDiagnostics:
                 "pending",
                 "detected",
                 "provisional",
+                "reference_provisional",
+                "comparison_validated",
+                "nonblocking_reference",
                 "waiting_for_baseline",
                 "contamination_possible",
                 "capture_complete",
@@ -109,6 +120,10 @@ class PurityDiagnostics:
                 k: plain(record.get(k))
                 for k in (
                     "prediction",
+                    "classification_status",
+                    "classification_blockers",
+                    "baseline_hand_check",
+                    "possible_acid_first_at",
                     "jewel_id",
                     "cycle_id",
                     "capture_complete",
@@ -121,12 +136,22 @@ class PurityDiagnostics:
                 )
             }
         photo = payload.get("photo")
+        if kind in ('multi_region','tracking_performance','reaction_classification') and 'data' in payload:
+            value['data'] = plain(payload['data'])
+        if kind == 'result' and payload['record'].get('multi_region'):
+            value['record']['multi_region'] = plain(payload['record']['multi_region'])
         if photo is not None:
             if kind == "mask" and payload.get("stone") is not None:
                 x1, y1, x2, y2 = payload["stone"]
                 photo = photo[max(0, y1 - 12) : y2 + 12, max(0, x1 - 12) : x2 + 12]
             value["image"] = image_payload(photo)
-        self.workflow[kind] = dict(sequence=self.sequence, payload=value)
+        key=(f"reaction:{payload.get('token')}:{payload.get('acid_test_id')}"
+             if kind=='reaction_classification' else kind)
+        self.workflow[key] = dict(sequence=self.sequence, payload=value)
+        if kind=='reaction_classification':
+            keys=sorted((k for k in self.workflow if k.startswith('reaction:')),
+                        key=lambda k:self.workflow[k]['sequence'])
+            for old in keys[:-20]:self.workflow.pop(old,None)
 
     def log(self, message, level):
         self.sequence += 1
@@ -141,6 +166,11 @@ class PurityDiagnostics:
             cycle_id=getattr(worker, "continuous_cycle_id", None),
             latest_token=getattr(worker, "continuous_latest_token", None),
             continuous_stage=plain(getattr(worker, "continuous_stage", {})),
+            stone_initialization=plain(
+                getattr(
+                    getattr(worker, "continuous_monitor", None), "geometry_status", {}
+                )
+            ),
             directory=str(
                 getattr(getattr(worker, "continuous_monitor", None), "directory", "")
             ),

@@ -1,6 +1,6 @@
 # Simple session output (current workstation policy)
 
-Each completed test is now compressed **while the camera keeps running**. The
+Purity queues completed tests during acquisition and compresses them **after the session stops**. The
 session `report.pdf` is an index linking to `J1/<cycle>/report.pdf`, `rubbing.avi`
 and `acid.avi` (similarly for J2, etc.). Each jewel PDF embeds its full evidence
 pictures before source images are deleted. PDF links are relative, so moving the
@@ -24,14 +24,13 @@ bitrate allocated by clip duration. The full frame and complete clip duration
 are preserved. Compression reduces image quality; this mode prioritizes the
 requested storage limit rather than the legacy archive's SSIM threshold.
 
-Cleanup starts after each test's model result, evidence exports and jewel report
-are ready; no Stop click is needed. Failed encoding, missing clips, insufficient
-size budget, or unassigned evidence retain originals. The dedicated Storage label
-shows compression, success or retry status independently of live test instructions.
+After STOP, cleanup starts when the camera, evidence and report workers have drained.
+Failed encoding, missing clips, insufficient size budget, or unassigned evidence
+retain originals. The Storage label shows compression, success or retry status.
 Progress, attempts, current clip, retry time and error text persist in
 `.live-retention/<cycle>.json`. Failed jobs retry after 10 seconds with increasing
-delay capped at five minutes. On the next app launch, pending jobs in previous
-sessions resume; recording locks protect any session still in use. Verified
+delay capped at five minutes. Pending jobs in previous sessions can resume after a subsequent session closes.
+Recording locks protect any session still in use. Verified
 published files are reused if deletion was interrupted. Previous shutdown-only
 `.simple-staging` attempts are also retried when their session is closed.
 Failed shutdown maintenance records its error in `storage_error.json`.

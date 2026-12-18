@@ -13,6 +13,30 @@ from standalone.flow import PackingFlow, INSIDE
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_classifier_sealing_requires_recorded_interval_and_keeps_method_in_pdf(self):
+        for gap in (False, True):
+            with self.subTest(gap=gap), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                work, recorder, flow = self.fixture(root)
+                flow.sealing_method = flow.closure_status = 'classifier_confirmed'
+                flow.sealed_at = 102.4
+                flow.strip_removed = flow.strip_removal_requested = False
+                flow.strip_removed_at = None
+                flow.packet_classification = dict(status='sealed', confidence=.98, timestamp=102.4)
+                flow.packet_classifier_model = dict(status='ready')
+                flow.classifier_confirmation = dict(status='sealed', confidence=.98, hits=5,
+                    first_at=101., confirmed_at=102.4, hands_clear=False)
+                if gap:
+                    recorder.gaps.append((101.4, 101.6, 'Synthetic gap'))
+                result = export_session(root, work, recorder, flow, 102.9, 'Classifier test', ffmpeg_path())
+                self.assertEqual(result['sealed'], not gap)
+                self.assertEqual(result['sealing_method'], 'classifier_confirmed')
+                self.assertEqual(result['sealing_ended_at'], 102.4)
+                if not gap and shutil.which('pdftotext'):
+                    text = subprocess.check_output(['pdftotext', str(root/'report.pdf'), '-'], text=True)
+                    self.assertIn('SEALED (CLASSIFIER)', text)
+                    self.assertIn('Hands on packet at confirmation: True', text)
+
     def test_failed_recorder_with_full_queue_does_not_deadlock_on_close(self):
         with tempfile.TemporaryDirectory() as tmp:
             recorder = Recorder(Path(tmp))

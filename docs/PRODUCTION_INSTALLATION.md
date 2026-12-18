@@ -24,7 +24,7 @@ python3 ui/virtual_panel.py
 
 `main.py` uses the local controller environment automatically if needed. Only one
 controller can own the same production runtime. Uvicorn uses one worker. The
-browser schedules/removes never-started activities; START/STOP/confirmed RESET
+browser schedules/removes never-started activities and downloads finalized reports; START/STOP/confirmed RESET
 come from the virtual hardware panel. No activity automatically starts after
 STOP. Closing the browser or panel leaves the controller and engine running.
 Do not run another manually started backend when the service is already active.
@@ -51,11 +51,15 @@ independent-development interface; it is not the persistent production queue.
 After manual testing, close the manual controller and restore the service with
 `systemctl --user start embsys-sop.service`.
 
-The production ledger is `runtime/production/queue.sqlite3`. Evidence is retained
-under `runtime/production/sessions/<Loan ID>/<session ID>/<activity ID>/<attempt ID>/`;
-published PDFs are in each attempt's `reports/` directory. Reset creates a new
+The production ledger is `runtime/production/queue.sqlite3`. New evidence is retained
+under `runtime/production/sessions/<Loan ID>/<dated session ID>/<workflow>/<attempt ID>/`;
+the single final PDF is in the session's `reports/` directory. Reset creates a new
 attempt and preserves the preceding directory. Legacy evidence stays in its
 original engine locations and is not silently assigned to a new loan.
+The queue’s **Report** column provides final PDF and portable evidence ZIP downloads.
+See [browser report downloads](REPORT_DOWNLOADS.md) for availability and video playback,
+and [Phase 2 report/storage operation](PHASE2_REPORT_STORAGE.md) for final filenames,
+report lookup, portable exports and additive historical migration.
 
 The software and local environments are provisioned on this PC. To reproduce
 from the existing working environments, run `./deployment/install.sh`.
@@ -84,21 +88,15 @@ journalctl --user -u embsys-sop.service
 ```
 
 Lingering lets the user controller start at boot without a desktop login. The
-user account still needs device permissions. Panel/viewer clients belong in a
-desktop session and are not required by the backend. Service shutdown requests
+user account still needs device permissions. The virtual panel and debug viewer are desktop clients and are optional. The
+Arduino client runs with the controller in serial mode. Service shutdown requests
 safe STOP; it does not kill an engine to switch workflows. Engines drain source
 evidence on controller EOF; interrupted records remain reviewable on restart.
 `KillMode=process` avoids destroying evidence workers with the API parent.
 
-Physical serial is a prepared interface boundary, not a commissioned device:
-
-```bash
-python3 main.py --mode production --hardware serial
-python3 main.py --mode debug --hardware serial
-```
-
-These fail explicitly until a validated serial adapter is supplied. Virtual
-hardware is fully testable without USB buttons/LCD/LEDs.
+The physical Arduino panel uses the same controller and hardware routes.
+Select `--hardware serial` and configure a stable Linux serial device.
+See [Arduino panel installation and diagnostics](PHYSICAL_PANEL.md).
 
 For authenticated LAN access, supply an API token of at least 32 characters using
 the ignored `configs/service.env` or process environment, plus a TLS certificate
@@ -124,3 +122,8 @@ runtime/environments/controller/bin/python deployment/replay_acceptance.py --eng
 A backend replay profile requires an existing video and `--runtime` under
 `runtime/validation/`; it cannot use the production database. Do not infer
 physical hardware validation from replay results.
+
+For the production stone localization, provisional recording and calibration policy,
+see [robust stone initialization](PRODUCTION_STONE_INITIALIZATION.md). The new
+`configs/stone_geometry.json` file must accompany source deployment; model assets
+and installed dependency versions are unchanged.

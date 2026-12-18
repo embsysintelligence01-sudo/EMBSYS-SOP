@@ -1,5 +1,6 @@
 import unittest
 import numpy as np
+from unittest.mock import Mock
 from acid_application import AcidApplicationVerifier
 from acid_freshness import FreshAcidGate, normalized
 from classification_crop import ClassificationCrop
@@ -8,6 +9,18 @@ from test_continuous_testing import scene, QUAD, Detector
 from test_sop_revision import monitor_case,snap
 
 class FreshnessAdvisoryFlowTests(unittest.TestCase):
+    def test_freshness_uncertainty_retains_prediction_and_requires_review(self):
+        with monitor_case() as (m,events):
+            m.request_report=Mock()
+            prediction=dict(prediction='gold_22k',confidence=.97)
+            record=dict(record_path=str(m.directory/'advisory_manifest.json'),jewel_id=1,
+                prediction=prediction,issues=[],fresh_application_status='UNVERIFIED',
+                rubbing_verified=True,mask_evidence_status='VERIFIED',acid_onset=101,
+                acid_area_bbox=[125,100,148,145],reaction_coverage_status='COMPLETE',
+                acid_target_status='ACID_OVERLAPS_NEW_RUB')
+            m._commit(record)
+            self.assertIs(prediction,record['prediction'])
+            self.assertEqual('REVIEW_REQUIRED',record['sop_review_status'])
     def test_before_photo_refreshes_without_acid_detector_or_clearance(self):
         with monitor_case() as (m,events):
             m.acid_history.mask[:]=255
@@ -28,7 +41,7 @@ class FreshnessAdvisoryFlowTests(unittest.TestCase):
             np.testing.assert_array_equal(scene(),m.reference.frame)
             self.assertEqual(2,len([e for e in events if e[0]=='reference']))
 
-    def test_existing_acid_in_baseline_does_not_start_reaction(self):
+    def test_existing_patch_can_record_reaction_with_freshness_unverified(self):
         with monitor_case() as (m,events):
             image=scene(acid=True)
             m.step(snap(100,held=1,frame=image));a=m.active
@@ -36,8 +49,9 @@ class FreshnessAdvisoryFlowTests(unittest.TestCase):
                      fresh_gate=FreshAcidGate(np.full((256,256),255,np.uint8),image,QUAD))
             m._acid_observation(100.3,a['id'],[DETECTION],(image,QUAD,True,True,False))
             m._verify_application(a,image,QUAD,100.34,True,True)
-            self.assertIsNone(a['acid_onset'])
-            self.assertEqual('NO_NEW_PATCH_SINCE_BASELINE',a['application_verifier'].pending[0]['reason'])
+            self.assertIsNotNone(a['acid_onset'])
+            self.assertEqual('UNVERIFIED',a['fresh_application_status'])
+            self.assertTrue(a['fresh_acid_evidence']['freshness_warning'])
 
     def test_weak_baseline_change_confirms_clear_patch_without_freshness_retry(self):
         faint=scene();faint[107:110,128:133]=(0,255,0)
@@ -59,7 +73,7 @@ class FreshnessAdvisoryFlowTests(unittest.TestCase):
         self.assertIsNotNone(crop.best)
         self.assertEqual(DETECTION['bbox'],crop.best['bbox'])
 
-    def test_recorded_recovery_rejects_unchanged_baseline_patch(self):
+    def test_recorded_recovery_retains_uncertainty_for_unchanged_patch(self):
         with monitor_case() as (m,events):
             m.step(snap(100,held=1));a=m.active;m.detector=Detector()
             image=scene(acid=True)
@@ -68,9 +82,11 @@ class FreshnessAdvisoryFlowTests(unittest.TestCase):
                      poses=[(100+i*.1,QUAD.copy()) for i in range(25)])
             for i in range(25):m.journal.offer(image,100+i*.1)
             m.journal.queue.join()
-            onset,best,_,_=m._search_recording(a,100.2,102.3)
-            self.assertIsNone(onset)
-            self.assertIsNone(best)
+            # Candidate sources must remain strictly later than the baseline.
+            onset,best,_,_=m._search_recording(a,100.3,102.3)
+            self.assertIsNotNone(onset)
+            self.assertEqual('UNVERIFIED',best['fresh_application_status'])
+            self.assertLess(best['patch_changed_fraction'],.5)  # Recorded JPEG pixels differ from the raw baseline.
 
 
 if __name__=='__main__':unittest.main()

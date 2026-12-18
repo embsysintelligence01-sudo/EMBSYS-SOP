@@ -8,6 +8,7 @@ import numpy as np
 
 from .flow import bbox_iou, pad_bbox
 from .onnx_detector import ACID_DETECTION_CONFIDENCE
+from engines.purity.baseline_capture import lock_baseline
 
 
 class AcidSequence:
@@ -29,6 +30,13 @@ class AcidSequence:
         self.detector_confidence = 0.0
         self.streak_mask = None if streak_mask is None else (np.asarray(streak_mask) > 0).astype(np.uint8)*255
         self.rejection_reason = ''
+        self.baseline_timestamps = deque(maxlen=20)
+        self.baseline_offsets = []
+        self.baseline_capture = {}
+        self.first_candidate_at = None
+        self.last_detection_source = None
+        self.baseline_validator = None
+        self.baseline_observer = None
 
     def push(self, frame, now):
         if self.started is None:
@@ -39,20 +47,23 @@ class AcidSequence:
         if frame.shape != self.shape:
             raise RuntimeError('Camera resolution changed; repeat the acid test')
         if self.state == 'BASELINE':
-            if now - self.last_sample >= 0.2 - 1e-6:
+            if self.first_candidate_at is None and now - self.last_sample >= 0.2 - 1e-6:
                 self.baseline_full.append(frame.copy())
+                self.baseline_timestamps.append(now)
+                if self.baseline_observer is not None:
+                    self.baseline_observer(frame, now)
                 self.last_sample = now
             if now - self.started >= self.baseline_seconds:
                 self.state, self.prompted = 'WAIT_FOR_ACID', now
                 self.last_sample = -1e9
-        if self.state == 'WAIT_FOR_ACID':
-            if now - self.prompted > 120:
+        if self.state in ('BASELINE', 'WAIT_FOR_ACID'):
+            if self.prompted is not None and now - self.prompted > 120:
                 raise RuntimeError('Acid was not confirmed within 120 seconds; retry the test')
             if now - self.last_transition >= 1 / 15 - 1e-6:
                 ok, encoded = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
                 if not ok:
                     raise RuntimeError('Could not preserve the pouring sequence')
-                self.transition_buffer.append((now - self.prompted, encoded))
+                self.transition_buffer.append((now, encoded))
                 self.last_transition = now
         elif self.state == 'OBSERVING':
             if now - self.last_sample >= 0.2 - 1e-6:
@@ -64,8 +75,11 @@ class AcidSequence:
                 self.state = 'PROCESSING'
 
     def accept_detections(self, detections, now):
-        if self.state != 'WAIT_FOR_ACID':
+        if self.state not in ('BASELINE', 'WAIT_FOR_ACID'):
             return
+        if self.last_detection_source is not None and now <= self.last_detection_source:
+            return
+        self.last_detection_source = now
         sx1, sy1, sx2, sy2 = self.stone
         # The saved mask is matched by overlap: acid may spread beyond the
         # mark and have its centre outside it. Keep the legacy centre guard
@@ -96,6 +110,8 @@ class AcidSequence:
         if best is None:
             self.previous, self.hits = None, 0
             return
+        if self.first_candidate_at is None:
+            self.first_candidate_at = now
         self.rejection_reason = ''
         self.hits = self.hits + 1 if self.previous is not None and bbox_iou(self.previous, best.bbox) >= 0.45 else 1
         self.previous = best.bbox
@@ -104,16 +120,33 @@ class AcidSequence:
         self.detector_bbox, self.detector_confidence = best.bbox, best.confidence
         self.reaction_bbox = pad_bbox(best.bbox, 0.45, self.shape[1], self.shape[0])
         x1, y1, x2, y2 = self.reaction_bbox
-        self.baseline_frames = [f[y1:y2, x1:x2].copy() for f in self.baseline_full]
-        for offset, encoded in self.transition_buffer:
+        eligible_frames, eligible_times = [], []
+        for source, frame in zip(self.baseline_timestamps, self.baseline_full):
+            if source >= self.first_candidate_at:
+                continue
+            if self.baseline_validator is not None and not self.baseline_validator(frame, source):
+                continue
+            eligible_frames.append(frame[y1:y2, x1:x2].copy())
+            eligible_times.append(source)
+        self.baseline_frames, selected_times, self.baseline_capture = lock_baseline(
+            eligible_frames, eligible_times, self.baseline_seconds, self.first_candidate_at,
+            window_start=self.started)
+        self.baseline_offsets = [t-self.started for t in selected_times]
+        if not self.baseline_frames:
+            raise RuntimeError('No valid pre-acid baseline exists; reaction comparison is inconclusive')
+        transition_start = min(self.started+self.baseline_seconds, self.first_candidate_at)
+        for source, encoded in self.transition_buffer:
+            if source < transition_start:
+                continue
             frame = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
             if frame is None:
                 raise RuntimeError('Could not recover a pouring frame')
             self.transition_frames.append(frame[y1:y2, x1:x2].copy())
-            self.transition_offsets.append(offset)
+            self.transition_offsets.append(source-self.started)
         if not self.baseline_frames or not self.transition_frames:
             raise RuntimeError('Baseline and pouring frames are required; repeat the acid test')
         self.baseline_full.clear()
+        self.baseline_timestamps.clear()
         self.transition_buffer.clear()
         # Match the standalone lab: decoding is preparation, not observation.
         # Start a full observation window only after all crops are ready.

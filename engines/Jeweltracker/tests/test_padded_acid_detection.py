@@ -10,11 +10,28 @@ from continuous_testing import ContinuousMonitor, surface_ready_at
 from acid_test.onnx_detector import ACID_DETECTION_CONFIDENCE
 from acid_application import AcidApplicationVerifier
 from acid_freshness import normalized
+from engines.purity.selective_recovery import ObservationCache
+from shared.inference.resources import InferenceResources, RESOURCE_MODES
 from test_continuous_testing import scene, QUAD, STONE
 from test_sop_revision import monitor_case, snap, contact
 
 
 class PaddedAcidDetectionTests(unittest.TestCase):
+    def test_optimized_acid_reuses_only_the_same_source_and_crop(self):
+        monitor = ContinuousMonitor.__new__(ContinuousMonitor)
+        monitor.detector_lock = threading.Lock()
+        monitor.detector = Mock()
+        monitor.detector.predict.return_value = ([], 0.)
+        monitor.acid_observations = ObservationCache()
+        monitor.resources = InferenceResources(RESOURCE_MODES[3])
+        frame = scene()
+        monitor._detect(frame, 10, STONE, 'cycle')
+        monitor._detect(frame, 10, STONE, 'cycle')
+        monitor._detect(frame, 11, STONE, 'cycle')
+        monitor._detect(frame, 10, tuple(axis+1 for axis in STONE), 'cycle')
+        self.assertEqual(3, monitor.detector.predict.call_count)
+        self.assertEqual(1, monitor.resources.snapshot()['counters']['acid_reused'])
+
     def test_crop_maps_boxes_back_and_filters_padding_only_detections(self):
         monitor = ContinuousMonitor.__new__(ContinuousMonitor)
         monitor.detector_lock = threading.Lock()
@@ -53,16 +70,19 @@ class PaddedAcidDetectionTests(unittest.TestCase):
     def test_readiness_keeps_original_baseline_time_after_late_return(self):
         self.assertEqual(10, surface_ready_at(dict(surface_ready_at=10, returned=12)))
 
-    def test_unchanged_dark_mark_is_rejected_but_new_patch_can_confirm(self):
+    def test_unchanged_dark_mark_is_advisory_and_new_patch_still_progresses(self):
         before = scene()
         before[110:130, 130:140] = 25
         verifier = AcidApplicationVerifier(normalized(before, QUAD), np.zeros((256, 256), np.uint8))
         detection = dict(bbox=(125, 100, 148, 145), confidence=.88)
         verifier.offer(before, QUAD, detection, 10)
-        for ts in (10, 10.1, 10.2):
-            self.assertIsNone(verifier.observe(before, QUAD, ts))
-        self.assertEqual('NO_NEW_PATCH_SINCE_BASELINE', verifier.pending[0]['reason'])
+        self.assertIsNone(verifier.observe(before,QUAD,10))
+        _,best=verifier.observe(before,QUAD,10.1)
+        self.assertEqual('UNVERIFIED',best['fresh_application_status'])
+        self.assertEqual(0,best['patch_changed_fraction'])
+        verifier=AcidApplicationVerifier(normalized(before,QUAD),np.zeros((256,256),np.uint8))
         after = scene(acid=True)
+        verifier.offer(after,QUAD,detection,10.3)
         self.assertIsNone(verifier.observe(after, QUAD, 10.3))
         self.assertIsNotNone(verifier.observe(after, QUAD, 10.4))
 

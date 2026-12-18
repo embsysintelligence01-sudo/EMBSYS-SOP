@@ -2,6 +2,7 @@
 from model_registry import model_path, asset_dir
 from pathlib import Path
 import threading
+from shared.inference.resources import native_threads, resource_slot
 
 import cv2
 import numpy as np
@@ -21,7 +22,20 @@ def mask_box(mask):
     return x, y, x+w, y+h
 
 
-def clear_surface(frame, stone_mask):
+def clear_surface(frame, stone_mask, hand_observation=None, require_landmarks=False, obstruction_limit=.08):
+    if require_landmarks:
+        if hand_observation is None or hand_observation.get('status') not in ('OBSERVED','NO_HAND_OBSERVED'):
+            raise RuntimeError('SURFACE UNVERIFIED - hand landmarks missing or unavailable')
+        region=stone_mask>0
+        mask=hand_observation.get('mask')
+        if mask is None or mask.shape!=region.shape or not np.any(region):
+            raise RuntimeError('SURFACE UNVERIFIED - hand observation coordinates unavailable')
+        if float(mask[region].mean())>obstruction_limit:
+            raise RuntimeError('SURFACE OBSTRUCTED - hand geometry overlaps the evidence region')
+        return dict(state='NO_OVERLAP_OBSERVED' if hand_observation.get('hands') else 'NO_HAND_OBSERVED',
+                    verified_clear=False)
+    # Legacy still-photo experiments retain their original colour heuristic.
+    # Production initialization explicitly requires timestamped landmarks.
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     region = stone_mask > 0
     skin = (hsv[:, :, 0] <= 14) & (hsv[:, :, 1] >= 110) & (hsv[:, :, 2] > 60)
@@ -30,7 +44,7 @@ def clear_surface(frame, stone_mask):
 
 
 class RubPhotoModels:
-    """Shared INT8 stone and lazy INT8 mark detector for sparse captures."""
+    """Shared INT8 stone and lazy INT8 mark detector for sparse captures.""" 
     mark_evidence_kind = RubbedMarkDetector.evidence_kind
 
     def __init__(self, model_dir=None):
@@ -40,6 +54,7 @@ class RubPhotoModels:
             self.mark_evidence_kind = 'SEGMENTATION'
         self.lock = threading.RLock()
         self.stone_model = self.rub_session = None
+        self.mark_runtimes = {}
         self.roi = None
 
     def use_stone_model(self, model, roi=None):
@@ -62,10 +77,13 @@ class RubPhotoModels:
 
     def mark_observation(self, frame):
         """Return candidate rectangles with their frame, using one inference."""
-        with self.lock:
-            if self.rub_session is None:
-                self.rub_session = (RubbedMarkDetector(self.rub_model_path) if self.rub_model_path.suffix == '.xml'
-                                    else create_session(self.rub_model_path))
+        with self.lock, resource_slot(self, 'rubbed_mark'):
+            threads = native_threads(2)
+            if threads not in self.mark_runtimes:
+                self.mark_runtimes[threads] = (RubbedMarkDetector(self.rub_model_path)
+                                               if self.rub_model_path.suffix == '.xml'
+                                               else create_session(self.rub_model_path))
+            self.rub_session = self.mark_runtimes[threads]
             if isinstance(self.rub_session, RubbedMarkDetector):
                 return self.rub_session.regions_with_boxes(frame)
             mask=detect_mask(frame, self.rub_session)
@@ -101,6 +119,7 @@ class RubPhotoModels:
         with self.lock:
             # The live worker can still own the shared compiled stone model.
             self.stone_model = self.rub_session = None
+            self.mark_runtimes.clear()
 
 
 class RubCycle:

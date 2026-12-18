@@ -171,7 +171,7 @@ class Panel(QtWidgets.QWidget):
                 + "\nNext: "
                 + names.get(following.get("engine"), "—")
                 + "\nStatus: "
-                + state.get("state", "OFFLINE")
+                + state.get("instruction", state.get("state", "OFFLINE"))
             )
         for name, button in self.buttons.items():
             button.setEnabled(

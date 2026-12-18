@@ -30,6 +30,11 @@ class VideoFileGrabber(original.RTSPGrabber):
                 if self.stop_event.wait(max(0., deadline - time.monotonic())):
                     break
                 t = time.time()
+                if self.source_format is None:
+                    self.source_format = dict(actual_size=(frame.shape[1], frame.shape[0]),
+                                              requested=None, source='FILE', advertised_fps=fps)
+                    if self.on_format:
+                        self.on_format(self.source_format)
                 if self.on_frame:
                     self.on_frame(frame, t)
                 with self.lock:

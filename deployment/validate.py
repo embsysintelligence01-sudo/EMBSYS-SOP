@@ -20,6 +20,73 @@ def main():
     logs.mkdir(exist_ok=True)
     checks = [
         (
+            "recorded-source-ownership",
+            "controller",
+            ROOT,
+            ["-m","unittest","discover","-s","tests","-p","test_replay_ownership.py"],
+            [ROOT],
+        ),
+        (
+            "stone-initialization-controls",
+            "purity",
+            ROOT,
+            [
+                "deployment/validate_stone_initialization.py",
+                "--output",
+                "outputs/stone-controls-validation.json",
+            ],
+            [ROOT, JEWEL, PACKET],
+        ),
+        (
+            "operational-readiness",
+            "controller",
+            ROOT,
+            ["-m", "unittest", "discover", "-s", "tests", "-p", "test_readiness.py"],
+            [ROOT],
+        ),
+        (
+            "readiness-linked",
+            "controller",
+            ROOT,
+            ["deployment/readiness_acceptance.py", "--engine", "linked"],
+            [ROOT],
+        ),
+        (
+            "readiness-release",
+            "controller",
+            ROOT,
+            ["deployment/readiness_acceptance.py", "--engine", "releasing"],
+            [ROOT],
+        ),
+        (
+            "readiness-degraded",
+            "controller",
+            ROOT,
+            ["deployment/readiness_acceptance.py", "--engine", "linked", "--degraded"],
+            [ROOT],
+        ),
+        (
+            "readiness-early-start",
+            "controller",
+            ROOT,
+            ["deployment/readiness_acceptance.py", "--early-start"],
+            [ROOT],
+        ),
+        (
+            "readiness-cancel",
+            "controller",
+            ROOT,
+            ["deployment/readiness_acceptance.py", "--cancel-warmup"],
+            [ROOT],
+        ),
+        (
+            "purity-only-replay",
+            "controller",
+            ROOT,
+            ["deployment/replay_acceptance.py", "--engine", "purity"],
+            [ROOT],
+        ),
+        (
             "purity-diagnostics",
             "purity",
             ROOT,
@@ -48,6 +115,21 @@ def main():
             [ROOT],
         ),
         (
+            "report-downloads",
+            "controller",
+            ROOT,
+            [
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "tests",
+                "-p",
+                "test_report_downloads.py",
+            ],
+            [ROOT / "tests", ROOT],
+        ),
+        (
             "controller-api",
             "controller",
             ROOT,
@@ -66,6 +148,14 @@ def main():
             "purity",
             ROOT,
             ["-m", "unittest", "discover", "-s", str(JEWEL / "tests")],
+            [JEWEL / "tests", JEWEL, PACKET, ROOT],
+        ),
+        (
+            "recording-activity-lifecycle",
+            "purity",
+            ROOT,
+            ["-m", "unittest", "test_activity_lifecycle", "test_pickup_episode_recovery", "test_acid_baseline_handoff", "test_acid_visual_evidence", "test_nonblocking_reference", "test_reference_promotion", "test_baseline_timing",
+             "test_rub_completion", "test_contact_gate"],
             [JEWEL / "tests", JEWEL, PACKET, ROOT],
         ),
         (
@@ -288,7 +378,7 @@ def main():
         "|---|---|---:|---|",
     ]
     lines += [
-        f"| {r['check']} | {r['status']} | {r['seconds']} | {r['summary']} · {r['log']} |"
+        f"| {r['check']} | {r['status']} | {r['seconds'] if r['seconds'] is not None else '—'} | {r['summary']} · {r['log']} |"
         for r in rows
     ]
     (ROOT / "docs/PRODUCTION_TEST_RESULTS.md").write_text("\n".join(lines) + "\n")

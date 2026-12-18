@@ -1,4 +1,4 @@
-"""Queue-only API; inference and visualization never cross this browser boundary."""
+"""Scheduling and finalized report downloads; no inference or live visualization."""
 
 from contextlib import asynccontextmanager
 import hmac
@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from core.config import ROOT
 from core.store import Conflict
+from services.report_downloads import ReportDownloads, PackageBusy, TERMINAL
 
 
 class QueueRequest(BaseModel):
@@ -37,6 +38,12 @@ def create_app(controller):
         lifespan=lifespan,
     )
     token = controller.settings.token
+    controller_epoch = secrets.token_hex(16)
+    downloads = ReportDownloads(controller.store, controller.settings.runtime)
+
+    @app.exception_handler(PackageBusy)
+    async def preparing(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
@@ -127,6 +134,7 @@ def create_app(controller):
             if row.get("linked") and row.get("attempt_id")
         }
         safe["queue"] = []
+        reports = downloads.catalog(result["queue"])
         for row in result["queue"]:
             removable = (
                 row["status"] == "PENDING"
@@ -146,14 +154,45 @@ def create_app(controller):
                 removable = False
             safe["queue"].append(
                 dict(
-                    {k: v for k, v in row.items() if k in allowed}, can_remove=removable
+                    {k: v for k, v in row.items() if k in allowed},
+                    can_remove=removable,
+                    report=(
+                        reports.get(row["session_id"], {"status": "NONE"})
+                        if row["status"] in TERMINAL
+                        else {"status": "NONE"}
+                    ),
                 )
             )
         return safe
 
+    @app.get("/api/reports/{session_id}/pdf")
+    def download_pdf(session_id: str):
+        try:
+            metadata, path = downloads.final(session_id)
+        except FileNotFoundError:
+            raise HTTPException(404, "Report is not available") from None
+        return FileResponse(
+            path, media_type="application/pdf", filename=metadata["filename"]
+        )
+
+    @app.get("/api/reports/{session_id}/package")
+    def download_package(session_id: str):
+        try:
+            path, filename = downloads.package(session_id)
+        except FileNotFoundError:
+            raise HTTPException(
+                404, "Report or linked evidence is not available"
+            ) from None
+        except (OSError, ValueError):
+            raise HTTPException(
+                409,
+                "Evidence package could not be prepared. The PDF can still be downloaded.",
+            ) from None
+        return FileResponse(path, media_type="application/zip", filename=filename)
+
     @app.get("/api/hardware")
     def hardware():
-        return controller.state()
+        return dict(controller.state(), controller_epoch=controller_epoch)
 
     @app.post("/api/queue", status_code=201)
     def enqueue(body: QueueRequest):
@@ -165,7 +204,10 @@ def create_app(controller):
         return {"removed": activity_id}
 
     @app.post("/api/commands")
-    def command(body: CommandRequest):
+    def command(body: CommandRequest, request: Request):
+        epoch = request.headers.get("x-embsys-controller-epoch")
+        if epoch is not None and epoch != controller_epoch:
+            raise Conflict("Controller restarted; wait for panel synchronization and press again")
         return controller.command(body.command_id, body.name, body.confirmed)
 
     return app

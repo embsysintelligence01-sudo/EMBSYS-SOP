@@ -6,15 +6,16 @@ from surveillance import identity_status
 import cv2
 import numpy as np
 import jewel_tracker_5 as original
-from int8_models import OpenVINOYolo
+from int8_models import JEWEL_MODEL, OpenVINOYolo
 from continuous_testing import visibility, choose_hand_jewel, PICKUP_STATES, HAND
 from .strip_verification import Pickup, INSIDE, PICKED, UNVERIFIED, INTERACTING
 from .transfer import TransferFollower
+from shared.camera.resolution import pixel_scale
 
 
 class GoldPredictor:
     def __init__(self, backend=None):
-        self.model = backend if backend is not None else OpenVINOYolo(original.MODEL_PATH)
+        self.model = backend if backend is not None else OpenVINOYolo(JEWEL_MODEL)
 
     def predict(self, frame, **kwargs):
         kwargs.pop("_live_job", None)
@@ -53,6 +54,7 @@ class TrackingBridge(original.Worker):
         self.bench_contact = {}
         self.pickup_followers = {}
         self.pickup_seeds = {}
+        self.landmark_trigger_mode = False
         self.raw_detections = []
         if previous is not None:
             # Camera tracking has stopped. Background result jobs may still drain.
@@ -102,6 +104,7 @@ class TrackingBridge(original.Worker):
 
     def process(self, frame, t, capture=True):
         self.frame_wh = (frame.shape[1], frame.shape[0])
+        self.camera_scale = pixel_scale(frame.shape)
         self.ensure_roi()
         all_taken = self.mode == "LOCKED" and self.tracks and all(tr.id in self.inactive_ids for tr in self.tracks)
         if all_taken and not self.transfer_active:
@@ -147,7 +150,7 @@ class TrackingBridge(original.Worker):
                 # Only unhandled bench positions participate in identity
                 # matching. Carried/placed gold is never classified again.
                 active_detections = detections
-                if self.inactive_ids and self.bench_anchors:
+                if self.inactive_ids and self.bench_anchors and not self.landmark_trigger_mode:
                     anchors = [(point, box) for jid, (point, box) in self.bench_anchors.items()
                                if jid not in self.inactive_ids]
                     active_detections = [det for det in detections if any(
@@ -189,8 +192,9 @@ class TrackingBridge(original.Worker):
         candidate = choose_hand_jewel(tracks, t, moving, self.recent_hand) if active else None
         if hand_mask is not None:
             # Original HSV hand contact can mistake gold/skin-colored bench
-            # pixels for a pickup. Supply segmented contact to the same handled-ID rules at the fixed
-            # assigned bench spot using the separate hand segmentation model.
+            # pixels for a pickup. This preserved legacy path uses the shared
+            # landmark guard mask at assigned bench spots. Opt-in trigger modes
+            # consume individual landmarks instead of this clearance mask.
             held = []
             for jid, (point, box) in self.bench_anchors.items():
                 if jid in self.taken_ids or jid in self.inactive_ids:

@@ -18,8 +18,8 @@
     },
     "engines/PacketReleasing/automated_app/packet_cut/desktop/worker.py": {
       "before": "f7ef21178c44edab2741c82fda2c91897f8c76d6aa6f5cfe7f08132ceca2a42b",
-      "after": "bbda287081607ea31e7b8e98f0d794ed2f92b512785d806b3b25e4846dd0c4e1",
-      "reason": "Actual acquisition-release signal before finalization, optional preview conversion, bounded diagnostic snapshot."
+      "after": "27e1d71da7a5a6230dee476c57cd9375d6ae9c4d05755024e0d04ed953c055da",
+      "reason": "Acquisition-release signal, optional preview, bounded diagnostics and frame/processing readiness timestamps; original pipeline checks unchanged."
     },
     "engines/PacketReleasing/automated_app/tests/test_release_performance.py": {
       "before": "1dc8b52212dcc5c67f00ccdd812fab3f774f56883e6e89f83562ccb091bdd3c7",
@@ -48,13 +48,93 @@
     },
     "engines/purity/tracker.py": {
       "before": "277174d0ad7bc9dc008c41ec0abe097ff5b2c287ea9b2104b1164592167a5d25",
-      "after": "909f7ec5c2db9d6f44f3ba371d61c1288ac426e051623a7a97e31e5bebd2e81a",
-      "reason": "Optional preview rendering, development autoconnect flag; default worker processing unchanged."
+      "after": "12f7d01ffc43b3b8578fae941414a5f84e0d58021c1b061418f438d27571864c",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison. Follow-up: convert subpixel geometry to integers only when rendering OpenCV overlays; copy bounds before placement padding so visualization cannot mutate persistent geometry. User-authorized recording lifecycle: explicit recorder status, provisional object departure, placement rearming and continued pre-acid contact observations; original models, baseline boundaries and report layouts preserved. User-authorized acid/baseline correction: retain unverified proposals separately, resolve only patch-free source candidates, validate recorded baseline timestamps/geometry/landmarks through shared rules, and distinguish detected acid from unavailable material classification in existing UI/PDF layouts. Detector/classifier thresholds and temporal preprocessing preserved. User-authorized nonblocking production reference capture: observed departure or tracking uncertainty after stone contact saves a frozen reference; pre-reference detections stay audit-only, provisional validity stays separate, and detector input snapshots bypass sampled-video timestamp mismatch. Existing inference/classifier thresholds preserved; candidate overlay and provisional labels expose actual state."
     },
     "engines/sealing/workflow.py": {
       "before": "18f1099db4971ff81f89c718a2721375c55e9ad4fff6f731c7d22ac33730465c",
-      "after": "69a9d4c75c3c0ad894c9c66de35b4af9533872c08f072cd569a47a21a67c37e6",
-      "reason": "Attempt-scoped output root, actual capture-release barrier, optional live preview; evidence drawing remains active."
+      "after": "b9a3a01c2ddef5b7da48168769ad7d760371f4de0a0e2da6e1f63add0ada8f6d",
+      "reason": "Attempt-scoped output root, capture-release barrier, optional preview/central reporting and processed-frame readiness timestamp; detection and evidence rules unchanged."
+    },
+    "engines/sealing/evidence.py": {
+      "before": "22cf3be9a34b8b12e91416a5ab3e353d6fc8f30bfc0ec505a53f587c9b0066f9",
+      "after": "47b4980784b7318431840b04adc111b212926d702a36891730552a19734f30ce",
+      "reason": "Production-only central publication references purity source without copying it; original report renderer and verification unchanged; independent export defaults retained."
+    },
+    "engines/purity/workflow.py": {
+      "before": "542de320fc0d7146b1a4e32ff2949884724bc4ff199497b1c59bd7cc3e8476c0",
+      "after": "82b0aedb345c6733cc739d0225503492b0ec4620ea1a66c90411112841cab260",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison. Follow-up: convert subpixel geometry to integers only when rendering OpenCV overlays; copy bounds before placement padding so visualization cannot mutate persistent geometry. User-authorized post-rubbing baseline flow: retain first post-contact comparison regardless of hand visibility, exclude observed rubbing hits from baseline cutoff, prohibit post-candidate initial/replacement baselines and recover missing comparisons from recorded pre-acid frames. Preserve patch verification, classifier inputs and report layouts. Follow-up for unconfirmed live rubbing: capture after observed contact without a confirmed rub/mask, lock every production comparison path, prohibit mask/visibility oscillation and require verified pre-candidate application recovery to replace a locked baseline. User-authorized positive rubbing-completion flow: production baseline capture requires fresh associated-jewel departure observations, not detection gaps; contact tracking continues through comparisons, resumed contact invalidates the comparison with audit history, and recording/verification remain independent. Segmentation consensus validates relocation rather than a hand-deformed bounding box alone. User-authorized removal of the changed-pixel count/50% baseline-change rejection: retain diagnostic measurements and mark fresh application UNVERIFIED; preserve baseline/departure/cleaning rules, local visibility/persistence, model thresholds/preprocessing, recording and PDF designs. User-authorized recording lifecycle: explicit recorder status, provisional object departure, placement rearming and continued pre-acid contact observations; original models, baseline boundaries and report layouts preserved. Follow-up for the observed unassigned inactivity timeout: rearm grip episodes independently of SOP departure and refresh resting trigger homes only from fresh stable matching gallery detections; audit trigger state without changing baseline or verification rules. User-authorized acid/baseline correction: retain unverified proposals separately, resolve only patch-free source candidates, validate recorded baseline timestamps/geometry/landmarks through shared rules, and distinguish detected acid from unavailable material classification in existing UI/PDF layouts. Detector/classifier thresholds and temporal preprocessing preserved. User-authorized unverified visual acid capture: retain detector source metadata and publish actual location/initial/five-second-or-partial snapshots and clip independently of baseline/classification. Existing model outputs, thresholds, verification and PDF panel design preserved. User-authorized nonblocking production reference capture: observed departure or tracking uncertainty after stone contact saves a frozen reference; pre-reference detections stay audit-only, provisional validity stays separate, and detector input snapshots bypass sampled-video timestamp mismatch. Existing inference/classifier thresholds preserved; candidate overlay and provisional labels expose actual state. User-authorized reference-to-classifier flow repair: preserve original capture, separately validate genuine post-rubbing/pre-acid recorder frames in live monitoring and all acid finalization paths; archive early candidate events, retain comparison provenance, and embed both references using existing audit PDF components. No detector/classifier model, threshold or temporal preprocessing changes."
+    },
+    "engines/purity/acid_application.py": {
+      "before": "4104e6c97fa17d581698de2dfc9dd2f51ef151385cb00ac9ae29c874bd0dcca9",
+      "after": "5513ad558d8f2cc291669a00771a5fb6ecf8813c71687a2f523ab672ba7a749b",
+      "reason": "User-authorized landmark-based baseline hand checks, bounded exact-frame assessment and pre-candidate recorded-frame recovery; preserve incomplete evidence separately from complete dataset samples. Classifier inputs, acid detector confidence, patch persistence and report layouts retained. User-authorized removal of the changed-pixel count/50% baseline-change rejection: retain diagnostic measurements and mark fresh application UNVERIFIED; preserve baseline/departure/cleaning rules, local visibility/persistence, model thresholds/preprocessing, recording and PDF designs."
+    },
+    "engines/purity/acid_review_queue.py": {
+      "before": "e5401d0c83d55fc2165c229a9a0fdc62a9edc0d6a61b97d6b0b5fae92d5c91d5",
+      "after": "c04902c9df38b30149cc8fed1bd3ca4fd60f9eab96b15fa9908bf81b96546d49",
+      "reason": "User-authorized landmark-based baseline hand checks, bounded exact-frame assessment and pre-candidate recorded-frame recovery; preserve incomplete evidence separately from complete dataset samples. Classifier inputs, acid detector confidence, patch persistence and report layouts retained."
+    },
+    "engines/purity/rubbing.py": {
+      "before": "bcc9a441ac5f2c6aed0b7db5eb90fb8df34449f098ae3faaa14289bc1d5d7cfa",
+      "after": "040bf84be6dd36c140ebf85191407fa4b1e0cd2fda691fb15d809c013e841c82",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison."
+    },
+    "engines/purity/box_trigger.py": {
+      "before": "05efee8bfb7ddc61f6abfa5a394fb99b0860af0d6f9dba138f16bbd0e3a6c31d",
+      "after": "24602863cc68a78e6b33a67e89568af9a9a6ced4866de04fdf8c871b482834b3",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison. User-authorized recording lifecycle: explicit recorder status, provisional object departure, placement rearming and continued pre-acid contact observations; original models, baseline boundaries and report layouts preserved. Follow-up for the observed unassigned inactivity timeout: rearm grip episodes independently of SOP departure and refresh resting trigger homes only from fresh stable matching gallery detections; audit trigger state without changing baseline or verification rules."
+    },
+    "engines/purity/live_rubbing.py": {
+      "before": "e2b3294cc5e0b10fd05db8dc1a3154baaefeb7a36cd0597509c40cf6d7e3bc91",
+      "after": "eac234eb474f08b97e36ed130dcddb21953232928b4b97e201e1d82abc9e757f",
+      "reason": "User-authorized production stone initialization refactor: persistent existing-model segmentation geometry, configurable rolling 3-of-5 localization, relative movement tolerances, independent landmark visibility and provisional recording. Preserve detector/classifier thresholds and preprocessing, ownership, recording pre-roll, session handoff and PDF designs; retain legacy verification helpers for comparison."
+    },
+    "engines/Jeweltracker/tests/test_stone_recovery_flow.py": {
+      "before": "acfd7d6536563e122e0ceae578bd049ca2a69cc2c9aa01564e3ae586f111390f",
+      "after": "2e2d291a3332bbe58e24ed4ff7572c3fe25e87ab65746c5e21356e86a8c703e2",
+      "reason": "Regression for user-authorized baseline flow: an unconfirmed pre-placement acid hit cannot justify using a later frame as a pre-acid baseline."
+    },
+    "engines/Jeweltracker/tests/test_acid_application.py": {
+      "before": "ae31848507fad5b230cb2b7045f448e1a7124ecf89cf8fb1523889813462761e",
+      "after": "b0ae0cbdad6fb7d65360ffc8a1cfcef554c351b0ecab9a2efc03534f3da86ec6",
+      "reason": " User-authorized removal of the changed-pixel count/50% baseline-change rejection: retain diagnostic measurements and mark fresh application UNVERIFIED; preserve baseline/departure/cleaning rules, local visibility/persistence, model thresholds/preprocessing, recording and PDF designs."
+    },
+    "engines/Jeweltracker/tests/test_early_acid_audit.py": {
+      "before": "0a1e419e5103a07e8497468ebb5bdd713e78c429dbb90c8c530f2a799aecae7e",
+      "after": "448c3191478e239042bb2bba80b51a5f93fd2e958920df67e5b5425fdaa18647",
+      "reason": " User-authorized removal of the changed-pixel count/50% baseline-change rejection: retain diagnostic measurements and mark fresh application UNVERIFIED; preserve baseline/departure/cleaning rules, local visibility/persistence, model thresholds/preprocessing, recording and PDF designs."
+    },
+    "engines/Jeweltracker/tests/test_acid_freshness_advisory_flow.py": {
+      "before": "6533c1de5a0f9857e0692122c5db94eafdaa5fcaa48a33c7b8ce535438553a86",
+      "after": "45484622c86f61f34cc0bd85195abded825f63df78c5c1d7de8f5282d63c4911",
+      "reason": " User-authorized removal of the changed-pixel count/50% baseline-change rejection: retain diagnostic measurements and mark fresh application UNVERIFIED; preserve baseline/departure/cleaning rules, local visibility/persistence, model thresholds/preprocessing, recording and PDF designs."
+    },
+    "engines/Jeweltracker/tests/test_padded_acid_detection.py": {
+      "before": "b59fea817e20ff6b873b9043c580be8abffcba84a419f53397e1f51398ba62bd",
+      "after": "36dad8491cfcf08dba8cd015b14c44946417d4254a82f114e70413f0ab6b0532",
+      "reason": " User-authorized removal of the changed-pixel count/50% baseline-change rejection: retain diagnostic measurements and mark fresh application UNVERIFIED; preserve baseline/departure/cleaning rules, local visibility/persistence, model thresholds/preprocessing, recording and PDF designs."
+    },
+    "engines/Jeweltracker/tests/test_acid_freshness.py": {
+      "before": "a12f9537137ec05ca2a613cc3ae6bd93da249ae00b1ed4a4dbc6d3c4235e9864",
+      "reason": "User-authorized advisory patch change: retain baseline guards and record unverified freshness without suppressing valid model output.",
+      "after": "29de362378a9d71ca4bd4137268e51c819bf34bb097ad23dbf6a2fac26fd026c"
+    },
+    "engines/purity/recovery_transport.py": {
+      "before": "bd7c0a830d96209b114fdf3fb474380c30eaaf9421f783c2eb9a8da2b0f3606a",
+      "reason": " User-authorized acid/baseline correction: retain unverified proposals separately, resolve only patch-free source candidates, validate recorded baseline timestamps/geometry/landmarks through shared rules, and distinguish detected acid from unavailable material classification in existing UI/PDF layouts. Detector/classifier thresholds and temporal preprocessing preserved.",
+      "after": "eb04e32e9fb587edc2dc248b1c5997337a41b8c464e327c4e4a4628d4b29fb6a"
+    },
+    "engines/Jeweltracker/tests/test_historical_cleanup.py": {
+      "before": "a104d682b3d44ba61fc8c9756ea660eaeb1286a1904a92c1941f4c8cfb5d70ae",
+      "reason": " Isolate temporary-fixture unit tests from unrelated live app processes; production cleanup guards unchanged.",
+      "after": "94404842f272afc3633dc3c3daea00e42221ea48eda3342d4adbc3aeab17b327"
+    },
+    "engines/Jeweltracker/tests/test_residue_stage.py": {
+      "before": "9bf4d01470927c717abda6a940899718113bf7a1d1691fa32fc25a487721206d",
+      "reason": " Test the user-authorized nonblocking provisional reference and unverified outline display; retain independent verification assertions.",
+      "after": "41d21112c8f0bba74b262b6507c1ae11ebe08f16031a8fb9761efa6839d797f2"
     }
   },
   "preserved_environment": "Windows experiment environment relocated intact to runtime/preserved-windows-environment; original path is a compatibility link",

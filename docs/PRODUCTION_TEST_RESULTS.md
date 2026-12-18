@@ -4,26 +4,37 @@ Camera-free automated validation. Physical USB disconnect/reconnect, serial hard
 
 | Check | Status | Time (s) | Detail |
 |---|---|---:|---|
-| standalone-sealing-replay | PASSED | 19.92 |  · outputs/production-validation/standalone-sealing-replay.log |
-| reset-replay | PASSED | 23.76 |  · outputs/production-validation/reset-replay.log |
-| crash-replay | PASSED | 21.67 |  · outputs/production-validation/crash-replay.log |
 | debug-close-replay | PASSED | 14.46 |  · outputs/production-validation/debug-close-replay.log |
-| purity-regression | PASSED | 165.539 | Ran 519 tests in 165.539s; OK · outputs/production-purity-regression.log |
 | model-budget | PASSED | 2.562 | Ran 1 test in 2.562s; OK · outputs/model-budget-tests.log |
 | model-cache-replay | PASSED | 19.07 |  · outputs/production-validation/model-cache-replay.log |
 | offline-sealing-ocr | PASSED | 5.58 |  · outputs/production-validation/offline-sealing-ocr.log |
 | local-regression-fixtures | PASSED | 14.66 | Ran 51 tests in 12.262s; OK · outputs/production-validation/local-regression-fixtures.log |
-| sealing-regression | PASSED | 11.09 | Ran 356 tests in 8.904s; OK · outputs/production-validation/sealing-regression.log |
-| linked-replay | PASSED | 26.95 |  · outputs/production-validation/linked-replay.log |
-| publication-jobs | PASSED | 0.47 | Ran 2 tests in 0.349s; OK · outputs/production-validation/publication-jobs.log |
-| http-service-recovery | PASSED | 12.29 |  · outputs/production-validation/http-service-recovery.log |
-| virtual-panel | PASSED | 0.21 | Ran 2 tests in 0.071s; OK · outputs/production-validation/virtual-panel.log |
-| release-regression | PASSED | 25.45 | Ran 94 tests in 20.863s; OK (skipped=1) · outputs/production-validation/release-regression.log |
 | release-imports | PASSED | 4.07 |  · outputs/production-validation/release-imports.log |
-| releasing-replay | PASSED | 12.6 |  · outputs/production-validation/releasing-replay.log |
-| controller-api | PASSED | 4.98 | Ran 22 tests in 4.475s; OK · outputs/production-validation/controller-api.log |
-| linked-debug-close-replay | PASSED | 29.01 |  · outputs/production-validation/linked-debug-close-replay.log |
-| source-model-integrity | PASSED | 10.35 |  · outputs/production-validation/source-model-integrity.log |
-| headless-handoff | PASSED | 2.12 | Ran 4 tests in 0.083s; OK · outputs/production-validation/headless-handoff.log |
-| purity-diagnostics | PASSED | 2.23 | Ran 3 tests in 0.108s; OK · outputs/production-validation/purity-diagnostics.log |
-| desktop-integration | PASSED | 13.7 | Ran 48 tests in 11.579s; OK (skipped=2) · outputs/production-validation/desktop-integration.log |
+| crash-replay | PASSED | 28.35 |  · outputs/production-validation/crash-replay.log |
+| releasing-replay | PASSED | 19.03 |  · outputs/production-validation/releasing-replay.log |
+| standalone-sealing-replay | PASSED | 30.4 |  · outputs/production-validation/standalone-sealing-replay.log |
+| linked-debug-close-replay | PASSED | 31.62 |  · outputs/production-validation/linked-debug-close-replay.log |
+| http-service-recovery | PASSED | 10.45 |  · outputs/production-validation/http-service-recovery.log |
+| desktop-integration | PASSED | 19.37 | Ran 59 tests in 15.997s; OK (skipped=2) · outputs/production-validation/desktop-integration.log |
+| sealing-regression | PASSED | 13.02 | Ran 356 tests in 10.243s; OK · outputs/production-validation/sealing-regression.log |
+| release-regression | PASSED | 29.27 | Ran 94 tests in 22.318s; OK (skipped=1) · outputs/production-validation/release-regression.log |
+| virtual-panel | PASSED | 0.67 | Ran 3 tests in 0.504s; OK · outputs/production-validation/virtual-panel.log |
+| readiness-release | PASSED | — | Actual release model/ROI/frame/processing readiness without verification gating (acceptance invoked separately; total duration not captured) · outputs/readiness-release.log |
+| readiness-cancel | PASSED | — | STOP during preparation; no camera acquisition/media; incomplete attempt retained (acceptance invoked separately; total duration not captured) · outputs/readiness-cancel.log |
+| report-downloads | PASSED | 3.22 | Ran 8 tests in 2.750s; OK · outputs/production-validation/report-downloads.log |
+| readiness-linked | PASSED | 59.62 |  · outputs/production-validation/readiness-linked.log |
+| readiness-degraded | PASSED | 44.0 |  · outputs/production-validation/readiness-degraded.log |
+| readiness-early-start | PASSED | 55.85 |  · outputs/production-validation/readiness-early-start.log |
+| purity-only-replay | PASSED | 21.98 |  · outputs/production-validation/purity-only-replay.log |
+| headless-handoff | PASSED | 2.27 | Ran 4 tests in 0.069s; OK · outputs/production-validation/headless-handoff.log |
+| stone-initialization-controls | PASSED | 6.14 |  · outputs/production-validation/stone-initialization-controls.log |
+| operational-readiness | PASSED | 0.67 | Ran 10 tests in 0.543s; OK · outputs/production-validation/operational-readiness.log |
+| controller-api | PASSED | 4.83 | Ran 23 tests in 4.219s; OK · outputs/production-validation/controller-api.log |
+| reset-replay | PASSED | 26.81 |  · outputs/production-validation/reset-replay.log |
+| recorded-source-ownership | PASSED | 0.12 | Ran 2 tests in 0.002s; OK · outputs/production-validation/recorded-source-ownership.log |
+| purity-diagnostics | PASSED | 3.23 | Ran 4 tests in 0.240s; OK · outputs/production-validation/purity-diagnostics.log |
+| purity-regression | PASSED | 187.48 | Ran 635 tests in 184.674s; OK · outputs/production-validation/purity-regression.log |
+| recording-activity-lifecycle | PASSED | 6.43 | Ran 91 tests in 3.865s; OK · outputs/production-validation/recording-activity-lifecycle.log |
+| source-model-integrity | PASSED | 8.34 |  · outputs/production-validation/source-model-integrity.log |
+| linked-replay | PASSED | 29.16 |  · outputs/production-validation/linked-replay.log |
+| publication-jobs | PASSED | 6.18 | Ran 16 tests in 5.851s; OK · outputs/production-validation/publication-jobs.log |

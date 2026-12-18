@@ -9,11 +9,22 @@ sys.path.insert(0, str(ROOT))
 from services.source_integrity import verify_sources
 
 REQUIRED = {
+    "recorded-source-ownership",
+    "stone-initialization-controls",
+    "operational-readiness",
+    "readiness-linked",
+    "readiness-release",
+    "readiness-degraded",
+    "readiness-early-start",
+    "readiness-cancel",
+    "purity-only-replay",
     "purity-diagnostics",
     "linked-debug-close-replay",
     "controller-api",
+    "report-downloads",
     "desktop-integration",
     "purity-regression",
+    "recording-activity-lifecycle",
     "sealing-regression",
     "release-regression",
     "source-model-integrity",

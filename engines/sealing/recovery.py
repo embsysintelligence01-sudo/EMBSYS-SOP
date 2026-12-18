@@ -7,11 +7,12 @@ import cv2
 import numpy as np
 
 from .workflow import PacketWorker, ROOT
-from .strip_verification import PackingFlow, INSIDE
+from .strip_verification import PackingFlow, Jewel, INSIDE
 from .packet_detection import PacketModels
 from .packet_region import PacketRegion
 from .settings import tracker_camera, tracker_roi
 from .jewel_transfer import TrackingBridge
+from .packet_classification import PacketClassifier
 
 
 def replay(path, report, step=6):
@@ -30,7 +31,9 @@ def replay(path, report, step=6):
     tracker = TrackingBridge(roi.tolist())
     worker = PacketWorker(str(path), roi.tolist())
     worker.tracker = tracker
+    worker.flow = PackingFlow([])
     models, region = PacketModels(asset_dir('packet')), PacketRegion()
+    classifier = PacketClassifier()
     roi_mask = np.zeros((height, width), np.uint8)
     cv2.fillPoly(roi_mask, [roi], 255)
     events, frames, previous = [], 0, {}
@@ -48,8 +51,9 @@ def replay(path, report, step=6):
             tracker.process(frame, t)
             bag, strip, clear, _, hands = models.inspect(frame, roi_mask)
             pickup = tracker.pickup_event(t, hand_mask=hands)
-            if tracker.mode == 'LOCKED' and worker.flow is None:
-                worker.flow = PackingFlow([tr.id for tr in tracker.tracks])
+            if tracker.mode == 'LOCKED':
+                for tr in tracker.tracks:
+                    worker.flow.jewels.setdefault(tr.id, Jewel(tr.id))
             packet_ok, changed = region.update(bag.mask if bag is not None else None, t, clear)
             if worker.flow:
                 if changed:
@@ -59,7 +63,8 @@ def replay(path, report, step=6):
                                    pickup=pickup, packet_stationary=region.stationary,
                                    packet_context_ok=bag is not None,
                                    strip_view_ok=bag is not None,
-                                   removal_ready=packet_ok and region.stationary)
+                                   removal_ready=packet_ok and region.stationary,
+                                   packet_state=classifier.classify(frame, bag, timestamp=t))
                 current = {j.id: j.status for j in worker.flow.jewels.values()}
                 for jid, state in current.items():
                     if previous.get(jid) != state:

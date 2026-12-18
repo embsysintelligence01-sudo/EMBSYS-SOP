@@ -342,10 +342,11 @@ class AutomaticFlowTests(unittest.TestCase):
             monitor = ContinuousMonitor(tmp, lambda: None, ClipOnlyPhotos(), Mock(), lambda *a, **kw: None)
             monitor.detector, monitor.classifier = Detector(), classifier
             detect = monitor._detect
-            def clip_only(frame, ts, stone, cycle_id):
+            monitor.recovery_mode = 'Legacy Replay'
+            def clip_only(frame, ts, stone, cycle_id, **kwargs):
                 if threading.current_thread().name.startswith('live-acid-roi'):
                     return ts, cycle_id, []
-                return detect(frame, ts, stone, cycle_id)
+                return detect(frame, ts, stone, cycle_id, **kwargs)
             monitor._detect = clip_only
             try:
                 for i in range(150):

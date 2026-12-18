@@ -104,12 +104,13 @@ class LandmarkHands:
         self.detector = HandKeypoints(model_path('sealing.hand_landmarks'), video=True,
                                       detection_confidence=.25, presence_confidence=.25)
         self.last_ms = -1
+        self.observations = ()
 
     def detect(self, frame):
         from .hand_tracking import home_guard_mask
         self.last_ms = max(self.last_ms+1, time.monotonic_ns()//1_000_000)
-        return [Detection(home_guard_mask(hand, frame.shape), hand.box, 1.)
-                for hand in self.detector.detect(frame, timestamp_ms=self.last_ms)]
+        self.observations = tuple(self.detector.detect(frame, timestamp_ms=self.last_ms))
+        return [Detection(home_guard_mask(hand, frame.shape), hand.box, 1.) for hand in self.observations]
 
     def close(self):
         self.detector.close()
@@ -190,6 +191,9 @@ class PacketModels(PacketBagDetector):
             elif strip_state != "present":
                 strip_state = "uncertain"
         hands = self.hand.detect(frame)
+        observations = getattr(self.hand, 'observations', ())
+        self.last_hand_observations = observations if isinstance(observations, (tuple, list)) else ()
+        self.last_hand_frame_id = id(frame)
         hand_mask = np.zeros(frame.shape[:2], np.uint8)
         for d in hands:
             hand_mask |= d.mask & roi_mask
