@@ -147,31 +147,43 @@ def stone_observation_matches(before, after):
             and displacement <= RUB_STONE_MAX_CENTER_RATIO * max(diagonal, 1.0))
 
 
-def rubbing_evidence(polys, confs, frame_shape, stone):
+def rubbing_evidence(polys, confs, frame_shape, stone, partial_mask=None):
     """Clip full-frame model masks to the current stone; never invoke a model."""
     h, w = frame_shape[:2]
     sx1, sy1, sx2, sy2 = np.clip(stone, (0, 0, 0, 0), (w, h, w, h)).astype(int)
+    minimum = max(1, RUB_MIN_MASK_PX*pixel_scale(frame_shape)**2)
+
+    def gold_masks():
+        if partial_mask is not None:
+            mask, (x, y) = partial_mask
+            yield (mask > 0).astype(np.uint8), x, y, 1.
+            return
+        for poly, confidence in zip(polys, confs):
+            if poly is None or len(poly) < 3 or confidence < RUB_GOLD_CONF:
+                continue
+            px, py, pw, ph = cv2.boundingRect(poly.astype(np.int32))
+            x1, y1, x2, y2 = max(0, px), max(0, py), min(w, px + pw), min(h, py + ph)
+            if min(x2, sx2) <= max(x1, sx1) or min(y2, sy2) <= max(y1, sy1):
+                continue
+            mask = np.zeros((y2 - y1, x2 - x1), np.uint8)
+            cv2.fillPoly(mask, [(poly - (x1, y1)).astype(np.int32)], 1)
+            yield mask, x1, y1, confidence
+
     best = None
-    for poly, confidence in zip(polys, confs):
-        if poly is None or len(poly) < 3 or confidence < RUB_GOLD_CONF:
-            continue
-        px, py, pw, ph = cv2.boundingRect(poly.astype(np.int32))
-        x1, y1, x2, y2 = max(0, px), max(0, py), min(w, px + pw), min(h, py + ph)
-        ix1, iy1, ix2, iy2 = max(x1, sx1), max(y1, sy1), min(x2, sx2), min(y2, sy2)
+    for mask, x1, y1, confidence in gold_masks():
+        iy1, iy2 = max(y1, sy1)-y1, min(y1+mask.shape[0], sy2)-y1
+        ix1, ix2 = max(x1, sx1)-x1, min(x1+mask.shape[1], sx2)-x1
         if ix2 <= ix1 or iy2 <= iy1:
             continue
-        # Local mask allocation avoids a full-camera-sized buffer per detection.
-        mask = np.zeros((y2 - y1, x2 - x1), np.uint8)
-        cv2.fillPoly(mask, [(poly - (x1, y1)).astype(np.int32)], 1)
         raw = int(mask.sum())
-        minimum = max(1, RUB_MIN_MASK_PX*pixel_scale(frame_shape)**2)
         if raw < minimum:
             continue
         on_stone = np.zeros_like(mask)
-        on_stone[iy1-y1:iy2-y1, ix1-x1:ix2-x1] = mask[iy1-y1:iy2-y1, ix1-x1:ix2-x1]
+        on_stone[iy1:iy2, ix1:ix2] = mask[iy1:iy2, ix1:ix2]
         on_stone = largest_component(on_stone)
         n = int(on_stone.sum())
-        if n < minimum or n / raw < RUB_MIN_INSIDE_RATIO:
+        # A verified partial transfer intentionally has gold outside the stone.
+        if n < minimum or partial_mask is None and n / raw < RUB_MIN_INSIDE_RATIO:
             continue
         score = float(confidence) * (n / raw) * n
         if best is None or score > best[0]:
@@ -234,7 +246,8 @@ class RubbingObserver:
         self.prev = None
         self.ev, self.rubbing, self.ts = None, False, ts
 
-    def observe(self, polys, confs, frame_shape, ts, captured_stone, revision, source_frame=None):
+    def observe(self, polys, confs, frame_shape, ts, captured_stone, revision, source_frame=None,
+                partial_mask=None, partial_fallback=False):
         if revision != self.generation_fn():
             return  # explicit Reset already owns the new generation
         stone = self.stone_box()
@@ -247,7 +260,9 @@ class RubbingObserver:
         if not stone_observation_matches(captured_stone, stone):
             self.suspend(ts)
             return
-        ev = rubbing_evidence(polys, confs, frame_shape, stone)
+        ev = rubbing_evidence(polys, confs, frame_shape, stone) if partial_fallback else None
+        if ev is None:
+            ev = rubbing_evidence(polys, confs, frame_shape, stone, partial_mask=partial_mask)
         self.judge(ev, ts, pixel_scale(frame_shape))
         if self.ev is not None:
             self.ev = dict(self.ev, timestamp=ts, frame=source_frame)

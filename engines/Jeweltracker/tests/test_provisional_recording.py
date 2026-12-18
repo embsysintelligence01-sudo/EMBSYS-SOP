@@ -132,7 +132,7 @@ class RecordingAssignmentTests(unittest.TestCase):
             with self.subTest(ids=ids),monitor_case() as (m,events):
                 m._new_cycle(None,snap(100),100,recording_trigger=trigger(ids))
                 cue=dict(trigger([2]),jewel_id=2,provisional=False,confirmed_at=101.)
-                with patch.object(m,'_box_cue',return_value=cue),patch.object(m,'_finish') as finish,patch.object(m,'_new_cycle'):
+                with patch.object(m,'_box_cue',return_value=cue),patch.object(m,'_finish') as finish,patch.object(m,'_new_cycle'),patch.object(m,'_queue_finalization'):
                     m._select_box_cycle(dict(snap(101),box_settings={}))
                 finish.assert_called_once()
 
@@ -282,6 +282,26 @@ class ProvisionalRecordingUITests(unittest.TestCase):
         self.assertEqual(2,self.window.table.rowCount())
         self.assertIs(photo,self.worker.tracks[1].pickup_fallback_img)
         self.assertEqual(2,self.worker.tracks[1].acid_result['jewel_id'])
+
+    def test_simplified_candidate_row_moves_and_remains_provisional(self):
+        self.worker.simplified_trigger = True
+        photo = np.full((20, 20, 3), 90, np.uint8)
+        self.worker.continuous_event('begin', jewel_id=None, token='entry', pickup_photo=photo,
+                                     recording_assignment='UNASSIGNED', recording_candidate_id=None)
+        self.assertEqual(3, self.window.table.rowCount())
+        for jid in (1, 2):
+            self.worker.continuous_event('identity_candidates', token='entry',
+                                         recording_assignment='PROVISIONAL',
+                                         recording_candidate_id=jid, recording_candidate_ids=[jid])
+            self.assertEqual(2, self.window.table.rowCount())
+            self.assertIn('PROVISIONAL', self.window.table.item(jid-1, 0).text())
+            self.assertNotIn('PROVISIONAL', self.window.table.item(2-jid, 0).text())
+            self.assertTrue(all(tr.acid_result is None for tr in self.worker.tracks))
+        self.worker.continuous_event('identity_candidates', token='entry',
+                                     recording_assignment='UNASSIGNED',
+                                     recording_candidate_id=None, recording_candidate_ids=[1, 2])
+        self.assertEqual(3, self.window.table.rowCount())
+        self.assertTrue(all('PROVISIONAL' not in self.window.table.item(i, 0).text() for i in (0, 1)))
 
     def test_identity_confirmation_keeps_cycle_and_accepts_its_final_result(self):
         self.begin()

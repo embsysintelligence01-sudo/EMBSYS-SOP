@@ -15,7 +15,8 @@ from shared.paths import PURITY_DATA, SEALING_DATA
 from engines.purity.selective_recovery import RECOVERY_MODES
 from model_registry import model_path, asset_dir, resolve_model
 from engines.purity.box_trigger import pixel_box, draw_hand_preview
-from engines.purity.hand_entry import MASK_PREVIEW_SECONDS, SIMPLIFIED, TRIGGER_MODES, registered_home
+from engines.purity.hand_entry import GOLD_MAX_AGE, MASK_PREVIEW_SECONDS, RETURN_WINDOW, SIMPLIFIED, TRIGGER_MODES, WITHOUT_GRIP, registered_home
+from engines.purity.rub_completion import outside_stone
 from shared.compat import bind_definition
 from shared.inference.resources import (InferenceResources, RESOURCE_MODES, configure_cpu_libraries,
                                         native_budget, native_threads)
@@ -537,6 +538,7 @@ class Worker(QtCore.QThread):
         self.resources = InferenceResources()
         self.tracking_strategy = None
         self.simplified_trigger = False
+        self.without_grip = False
         self.last_performance_emit = -float('inf')
 
     def configure_experiments(self, configuration):
@@ -544,6 +546,7 @@ class Worker(QtCore.QThread):
         if not isinstance(configuration, ExperimentalConfiguration):raise TypeError('Expected ExperimentalConfiguration')
         self.experimental_configuration=configuration
         self.simplified_trigger = self.continuous_enabled and configuration.trigger_mode == SIMPLIFIED
+        self.without_grip = self.continuous_enabled and configuration.trigger_mode == WITHOUT_GRIP
         self.resources = InferenceResources(configuration.resource_mode)
         self.resources.evidence_mode = configuration.evidence_mode
         self.multi_region_mode=configuration.acid_mode
@@ -677,14 +680,77 @@ class Worker(QtCore.QThread):
 
     def _sample_simplified_gold(self, frame, ts, dets, rejected, tracking_started):
         masks = {id(det.mask) for det in dets}
-        visible_tracks = frozenset(track.id for track in self.tracks
-                                   if track.det_seen == ts and id(track.det_mask) in masks)
+        track_ids = tuple((id(track.det_mask), track.id) for track in self.tracks
+                          if track.det_seen == ts and id(track.det_mask) in masks)
+        visible_tracks = frozenset(jid for _, jid in track_ids)
         # Cached identity answers can guide positional tracking. Recording
         # ownership only consumes appearance actually evaluated on this image.
         appearances = tuple((det.box, det.idres) for det in dets
                             if det.idres is not None and det.id_checked_at >= tracking_started)
-        self.simplified_gold = frame, ts, visible_tracks, tuple(dets) + tuple(rejected), appearances
+        return_match = self._sample_return_appearance(frame, ts, dets, tracking_started)
+        if return_match is not None:
+            appearances += (return_match,)
+        stone_match = self._sample_transfer_appearance(frame, ts, dets, appearances)
+        if stone_match is not None:
+            appearances += (stone_match,)
+        accepted = tuple(dets)
+        pickup_tracks = tuple(dict(id=tr.id, state=tr.state, pos=tr.pos.copy(),
+                                   det_seen=tr.det_seen, in_hand=getattr(tr, 'in_hand', False),
+                                   mask=tr.det_mask, origin=tr.det_origin)
+                              for tr in self.tracks)
+        self.simplified_gold = (frame, ts, visible_tracks, accepted + tuple(rejected), appearances,
+                                (accepted, track_ids), pickup_tracks)
         self.box_sample = frame, ts, (), tuple(dets)
+
+    def _sample_transfer_appearance(self, frame, ts, dets, appearances):
+        token = self.continuous_cycle_id
+        if (token is None or self.continuous_tokens.get(token) != (None, self.flow_revision)
+                or self.id_model is None or not self.id_model.ready
+                or ts-getattr(self, 'transfer_id_checked_at', -float('inf')) < ID_RETRY_S):
+            return None
+        stone = self.stone_box()
+        if stone is None:
+            return None
+        scored = {tuple(box) for box, _ in appearances}
+        candidates = []
+        for det in dets:
+            if outside_stone(det.box, stone):
+                continue
+            if tuple(det.box) in scored:
+                det.evidence_id_checked_at = ts
+            else:
+                candidates.append(det)
+        det = min(candidates, key=lambda item: item.evidence_id_checked_at, default=None)
+        if det is None:
+            return None
+        det.evidence_id_checked_at = ts
+        self.transfer_id_checked_at = ts
+        with self.resources.slot('identity'):
+            match = self.id_model.predict(crop_box(frame, det.box))
+        return det.box, match
+
+    def _sample_return_appearance(self, frame, ts, dets, tracking_started):
+        token = self.continuous_cycle_id
+        mask = self.continuous_mask
+        if (token is None or self.continuous_tokens.get(token) != (None, self.flow_revision)
+                or not mask or mask.get('return_mark_at') is None
+                or not 0 <= ts-mask['return_mark_at'] <= RETURN_WINDOW
+                or self.id_model is None or not self.id_model.ready):
+            return None
+        stone = self.stone_box()
+        eligible = [det for det in dets if self.is_stable(det, ts)
+                    and det.stable_since >= self.continuous_contact_since
+                    and outside_stone(det.box, stone)]
+        for det in eligible:
+            if det.idres is not None and det.id_checked_at >= tracking_started:
+                det.evidence_id_checked_at = ts
+        det = min(eligible, key=lambda item: item.evidence_id_checked_at, default=None)
+        if det is None or ts-det.evidence_id_checked_at < ID_RETRY_S:
+            return None
+        det.evidence_id_checked_at = ts
+        with self.resources.slot('identity'):
+            match = self.id_model.predict(crop_box(frame, det.box))
+        return det.box, match
 
     def invalidate_rub_reference(self, keep_cycle=False):
         self.rub_reference_ready = False
@@ -813,6 +879,12 @@ class Worker(QtCore.QThread):
             self.continuous_monitor.box_trigger.resources = self.resources
             self.continuous_monitor.multi_region_mode = getattr(self, 'multi_region_mode', 'Current Logic')
             self.continuous_monitor.set_experimental_configuration(self.experimental_configuration.manifest())
+            if os.environ.get("EMBSYS_LIVE_IDENTITY") == "1":
+                from engines.Jeweltracker.identity_verification.live import LiveVerification
+                output = _Path(CAPTURE_DIR) / "identity-experiments" / _Path(directory).name
+                self.live_identity = LiveVerification(output, self.event.emit)
+                self.continuous_monitor.live_identity = self.live_identity
+                self.event.emit(f"Live identity experiment enabled. Results: {output}", "info")
             grabber.on_frame = self.continuous_monitor.journal.offer
             self.continuous_monitor.start()
         grabber.start()
@@ -899,7 +971,8 @@ class Worker(QtCore.QThread):
                     if self.replay_trace is not None and not skip:
                         self.replay_trace('segmentation', ts, raw=self.gold_recovery_input[2],
                                           kept=[det.box for det in dets], rejected=[det.box for det in rejected])
-                    if not skip:
+                    track_before_contact = self.simplified_trigger and self.continuous_enabled
+                    if not skip and not track_before_contact:
                         self._observe_stone_contact(frame, ts, captured_stone, revision, contact_token)
                     if self.mode == "ARMING":
                         update_started=time.perf_counter()
@@ -922,10 +995,20 @@ class Worker(QtCore.QThread):
                     if self.replay_trace is not None and not skip:
                         self.replay_trace('tracking', ts, matches=[(tr.id, tr.det_box) for tr in self.tracks
                                                                    if tr.det_seen == ts])
+                    if track_before_contact:
+                        self._observe_stone_contact(frame, ts, captured_stone, revision, contact_token)
                     if self.simplified_trigger:
                         self._sample_simplified_gold(frame, ts, dets, rejected, tracking_started)
-                    elif self.recording_settings is not None:
+                    elif self.recording_settings is not None and not self.without_grip:
                         self._sample_recording_box(frame, ts, dets, fresh_detections=not skip)
+                    experiment = getattr(self, "live_identity", None)
+                    if experiment is not None and not skip and self.mode == "LOCKED" and self.rubber is not None:
+                        ev, rubbing, source_at = self.rubber.snapshot()
+                        contact = ev if rubbing and source_at == ts and ev and ev.get("cycle_token") else None
+                        try:
+                            experiment.sample(revision, ts, frame, dets, self.tracks, captured_stone, contact)
+                        except Exception as exc:
+                            self.event.emit(f"Live identity sample: {exc}", "warn")
                     # Publish drawing only; the GUI supplies fresh camera pixels.
                     if self.visualization:
                         with self.resources.measure('preview_overlay'):
@@ -974,6 +1057,9 @@ class Worker(QtCore.QThread):
             self.packet_capture_stopped.set()  # Camera/stone owners have joined; analysis can drain separately.
             if self.continuous_monitor is not None:
                 self.continuous_monitor.join()
+            experiment = getattr(self, "live_identity", None)
+            if experiment is not None:
+                experiment.stop()
             if self.id_training_thread is not None and self.id_training_thread.is_alive():
                 self.id_training_thread.join()
             if not self.preserve_gold_model:
@@ -1039,7 +1125,8 @@ class Worker(QtCore.QThread):
                 return
             # Arm evidence only from two distinct, current gold/stone overlaps.
             # Pickup tracking and the rolling recorder remain independent.
-            if (not getattr(self, 'simplified_trigger', False) and getattr(self, 'recording_settings', None) is None
+            if (not getattr(self, 'simplified_trigger', False)
+                    and (getattr(self, 'without_grip', False) or getattr(self, 'recording_settings', None) is None)
                     and getattr(self,'continuous_overlap_trigger',None) is None):
                 ev=(rubbing_evidence(*self.gold_observation,frame.shape,captured_stone)
                     if captured_stone is not None and revision==self.flow_revision
@@ -1070,10 +1157,28 @@ class Worker(QtCore.QThread):
             self.rubber.active = (self.mode == "LOCKED" and self.acid_pending_id is None
                                   and self.rub_reference_ready)
         polys, confs = self.gold_observation
-        self.rubber.observe(polys, confs, frame.shape, ts, captured_stone, revision,
-                            source_frame=frame)
+        partial, candidate = None, False
+        owner = None
+        if (self.simplified_trigger and contact_token is not None
+                and getattr(self, 'partial_transfer_token', None) == contact_token):
+            owner = self.continuous_tokens[contact_token][0]
+        elif self.simplified_trigger:
+            hint = getattr(self, 'partial_contact_hint', None)
+            if hint is not None and hint['token'] == contact_token and 0 <= ts-hint['timestamp'] <= GOLD_MAX_AGE:
+                owner, candidate = hint['jewel_id'], True
+        if owner is not None:
+            track = next((tr for tr in self.tracks if tr.id == owner and tr.det_seen == ts), None)
+            if track is not None and track.det_mask is not None:
+                partial = track.det_mask, track.det_origin
+        if partial is None:
+            self.rubber.observe(polys, confs, frame.shape, ts, captured_stone, revision, source_frame=frame)
+        else:
+            self.rubber.observe(polys, confs, frame.shape, ts, captured_stone, revision,
+                                source_frame=frame, partial_mask=partial, partial_fallback=candidate)
         if self.continuous_enabled and isinstance(self.rubber.ev, dict):
             self.rubber.ev = dict(self.rubber.ev, cycle_token=contact_token)
+        if self.simplified_trigger and self.continuous_enabled:
+            self.update_rubbing(ts)
 
     def continuous_snapshot(self):
         grabber = self.grabber
@@ -1083,7 +1188,7 @@ class Worker(QtCore.QThread):
         if frame is None or time.time()-ts > STREAM_TIMEOUT_S:
             return None
         with self.lock:
-            settings = getattr(self, "recording_settings", None)
+            settings = None if self.without_grip else getattr(self, "recording_settings", None)
             gold = self.simplified_gold
             fresh_ids = gold[2] if gold is not None else ()
             return dict(frame=frame, timestamp=ts, mode=self.mode, revision=self.flow_revision,
@@ -1157,6 +1262,8 @@ class Worker(QtCore.QThread):
                         or getattr(self, 'continuous_tokens', {}).get(token) != (None, self.flow_revision)):
                     return
                 self.continuous_tokens[token] = (tr.id, self.flow_revision)
+                if payload.get('transfer_kind') == 'PARTIAL_TRANSFER':
+                    self.partial_transfer_token = token
                 self.continuous_pending_id = tr.id
                 tr.continuous_token = token
                 # Recovery can correct a provisional row's owner. Move only
@@ -1180,7 +1287,29 @@ class Worker(QtCore.QThread):
                 if getattr(self, 'continuous_stage', None):
                     self.continuous_stage.update(jewel_id=tr.id, recording_assignment='CONFIRMED',
                                                  recording_candidate_id=None)
-                self.event.emit(f'J{tr.id}: pickup identity confirmed; continuing the same recording.', 'info')
+                self.event.emit(f'J{tr.id}: identity confirmed; continuing the same recording.', 'info')
+            elif kind == 'identity_disputed':
+                token = payload['token']
+                if tr is None or self.continuous_tokens.get(token) != (tr.id, self.flow_revision):
+                    return
+                self.continuous_tokens[token] = (None, self.flow_revision)
+                if getattr(tr, 'continuous_token', None) == token:
+                    tr.continuous_token = None
+                    if (tr.acid_result or {}).get('cycle_id', token) == token:
+                        tr.acid_result = None
+                if token == self.continuous_cycle_id:
+                    self.continuous_pending_id = None
+                self.event.emit('Conflicting jewel evidence. The recording requires identity review.', 'info')
+            elif kind == 'identity_recovered':
+                token = payload['token']
+                if tr is None or self.continuous_tokens.get(token) != (None, self.flow_revision):
+                    return
+                self.continuous_tokens[token] = (tr.id, self.flow_revision)
+                tr.continuous_token = token
+                tr.test_captured = True
+            elif kind == 'partial_contact_candidate':
+                if payload['token'] == self.continuous_cycle_id:
+                    self.partial_contact_hint = payload
             elif kind == 'contact_gate':
                 if payload.get('token') != self.continuous_cycle_id:
                     return
@@ -1217,7 +1346,9 @@ class Worker(QtCore.QThread):
                     return
                 self.continuous_target_uncertain = payload.get('uncertain', False)
                 if payload.get('mask') is not None:
-                    self.continuous_mask = dict(mask=payload.get('display_mask',payload['mask']), stone=payload['stone'])
+                    mark_at = payload.get('timestamp') if kind == 'mask' else (self.continuous_mask or {}).get('return_mark_at')
+                    self.continuous_mask = dict(mask=payload.get('display_mask',payload['mask']), stone=payload['stone'],
+                                                return_mark_at=mark_at)
                     if tr is not None:
                         tr.acid_roi_mask, tr.acid_roi_stone = payload['mask'], payload['stone']
                 if kind == 'mask':
@@ -1349,9 +1480,12 @@ class Worker(QtCore.QThread):
             if row is not None and owner is not None:
                 owner.pickup_fallback_img=row['thumb']
                 if owner.acid_result is None:
-                    owner.acid_result=dict(row['record'],jewel_id=owner.id,recording_assignment='CONFIRMED')
+                    owner.acid_result=dict(row['record'],jewel_id=owner.id,recording_assignment='CONFIRMED',
+                                           recording_candidate_id=None)
                 if row['record'].get('rub_photo_source')=='VERIFIED_MASK':owner.new_rub_img=row['rub']
                 else:owner.rub_fallback_img=row['rub']
+                if row['acid'] is not None:
+                    owner.acid_crop = row['acid']
             return
         if kind=='begin' and payload.get('recording_assignment')=='UNASSIGNED':
             self.unassigned_recordings[token]=dict(record=dict(jewel_id=None,cycle_id=token,
@@ -1362,9 +1496,12 @@ class Worker(QtCore.QThread):
         if kind == 'identity_candidates':
             row['record'].update({key: payload[key] for key in (
                 'recording_assignment', 'recording_candidate_id', 'recording_candidate_ids')})
-        if kind in ('rub_photo','mask'):
+        if kind in ('contact','rub_photo','mask'):
             row['rub']=payload['photo']
-            row['record']['rub_photo_source']=payload.get('source') if kind=='rub_photo' else 'VERIFIED_MASK'
+            row['record']['rub_photo_source']=('CONTACT_PHOTO' if kind=='contact' else
+                                               payload.get('source') if kind=='rub_photo' else 'VERIFIED_MASK')
+        elif kind == 'baseline':
+            row['acid'] = payload.get('photo')
         elif kind=='clear_mask':
             row['rub']=None
             row['record']['rub_photo_source']=None
@@ -1501,7 +1638,7 @@ class Worker(QtCore.QThread):
             self.arm_start = t
         simplified = getattr(self, 'simplified_trigger', False)
         if simplified and frame is not None:
-            crops = {id(det): (crop_box(frame, det.box).copy(), registered_home(frame, det)) for det in start}
+            crops = {id(det): (crop_box(frame, det.box).copy(), registered_home(det)) for det in start}
             self.arm_frames.append((t, start, crops))
         else:
             self.arm_frames.append((t, start))
@@ -1559,6 +1696,15 @@ class Worker(QtCore.QThread):
             tr.thumb = (item or {}).get("thumb")
             if tr.thumb is None and frame is not None:
                 tr.thumb = crop_box(frame, d.box).copy()
+        experiment = getattr(self, "live_identity", None)
+        if experiment is not None and frame is not None:
+            from engines.Jeweltracker.identity_verification.live import detection
+            try:
+                references = {f"J{tr.id}": detection(frame, d, f"d{tr.id}", f"J{tr.id}", tr.thumb)
+                              for tr, (d, *_rest) in zip(self.tracks, jewels)}
+                experiment.register(self.flow_revision, t, references if all(references.values()) else {})
+            except Exception as exc:
+                self.event.emit(f"Live identity registration: {exc}", "warn")
         if frame is not None and self.id_model is not None:
             self.learn_ids(frame)
         if getattr(self, 'simplified_trigger', False):
@@ -1673,12 +1819,29 @@ class Worker(QtCore.QThread):
         if not getattr(self, 'visualization', True):
             return
         rows=[]
+        candidate_rows = {}
+        linked_tokens = set()
+        if getattr(self, 'simplified_trigger', False):
+            for token, row in getattr(self, 'unassigned_recordings', {}).items():
+                record = row['record']
+                if record.get('revision') == self.flow_revision and record.get('recording_assignment') == 'PROVISIONAL':
+                    jid = record.get('recording_candidate_id')
+                    previous = candidate_rows.get(jid)
+                    if previous is None or row['pending'] or not previous[1]['pending']:
+                        candidate_rows[jid] = (token, row)
         for tr in sorted(self.tracks, key=lambda x: x.id):
             provisional = getattr(tr, 'provisional_recording', None) if tr.acid_result is None else None
             valid=lambda image: image is not None and image.size>0
             thumb=getattr(tr,'thumb',None)
             thumb_source='JEWEL_CROP' if valid(thumb) else 'GRIP_TRIGGER_FALLBACK'
             if not valid(thumb):thumb=getattr(tr,'pickup_fallback_img',None)
+            if tr.acid_result is None and provisional is None and tr.id in candidate_rows:
+                token, row = candidate_rows[tr.id]
+                linked_tokens.add(token)
+                record = dict(row['record'], jewel_photo_source=thumb_source)
+                rows.append((tr.id, thumb if valid(thumb) else row['thumb'], False, row['rub'],
+                             False, False, record, row['pending'], row['acid']))
+                continue
             rub=getattr(tr,'new_rub_img',None)
             rub_source='VERIFIED_MASK'
             if not valid(rub):
@@ -1709,8 +1872,8 @@ class Worker(QtCore.QThread):
             else:
                 rows.append((tr.id,thumb,tr.rubbed,rub,
                     tr.acid_done,tr.done,record,tr.id in (self.acid_pending_id,self.continuous_pending_id),getattr(tr,'acid_crop',None)))
-        for row in getattr(self,'unassigned_recordings',{}).values():
-            if row['record'].get('revision')!=self.flow_revision:continue
+        for token, row in getattr(self,'unassigned_recordings',{}).items():
+            if token in linked_tokens or row['record'].get('revision')!=self.flow_revision:continue
             rows.append((None,row['thumb'],False,row['rub'],False,False,row['record'],row['pending'],row['acid']))
         self.jewel_table.emit(rows)
 
@@ -1824,8 +1987,7 @@ class Worker(QtCore.QThread):
         corrects IDs swapped when jewels slid over each other). Closed world: no new IDs after lock."""
         started=time.perf_counter()
         self.cur_frame = frame
-        simplified = getattr(self, 'simplified_trigger', False)
-        if frame is not None and not simplified:
+        if frame is not None:
             self.update_motion(frame, t)
         self.mark_stable(dets, t)
         if self.tracking_strategy is not None:
@@ -1928,17 +2090,17 @@ class Worker(QtCore.QThread):
                 tr.spot, tr.removed_since = "jewel", None
                 if frame is not None:  # how its spot looks with the jewel there
                     tr.det_patch = spot_patch(frame, tr.det_box)
-            elif frame is not None and not simplified and t - tr.last_seen > 0.3:
+            elif frame is not None and t - tr.last_seen > 0.3:
                 tr.spot = self.spot_state(tr, frame)
                 tr.removed_since = (tr.removed_since or t) if tr.spot == "removed" else None
-        if self.continuous_enabled and frame is not None and not simplified:
+        if self.continuous_enabled and frame is not None:
             for i, tr in enumerate(self.tracks):
                 tr.in_hand = i in seen and self.hand_contact(tr, frame)
         self.update_rubbing(t)
         self.update_acid(t)
         for i, tr in enumerate(self.tracks):
             self.evaluate(tr, i in seen, t)
-            if self.continuous_enabled and not simplified and (getattr(tr, 'in_hand', False) or tr.spot == 'hand'
+            if self.continuous_enabled and (getattr(tr, 'in_hand', False) or tr.spot == 'hand'
                     or (tr.spot == 'removed' and getattr(self, 'moving_now', False))):
                 tr.hand_last = t
             self.check_done(tr, i in seen, t)
@@ -2070,12 +2232,14 @@ class Worker(QtCore.QThread):
         prev = getattr(self, "prev_stable", [])
         for d in dets:
             d.stable_since, d.idres = t, None
+            d.evidence_id_checked_at = -float('inf')
             for p in prev:
                 if np.hypot(*(d.c - p.c)) <= (STABLE_MOVE_PX*getattr(self,'camera_scale',1.)) and box_iou(d.box, p.box) >= 0.6:
                     d.stable_since = p.stable_since
                     d.idres = p.idres  # same still detection: keep its ID-model answer
                     d.id_checked_at = getattr(p, 'id_checked_at', -float('inf'))
                     d.signature_cache = p.signature_cache
+                    d.evidence_id_checked_at = getattr(p, 'evidence_id_checked_at', -float('inf'))
                     break
         self.prev_stable = dets
 
@@ -2487,7 +2651,7 @@ class Worker(QtCore.QThread):
         settings = getattr(self, 'recording_settings', None)
         points = (self.recording_area_points if settings and 'margin_percent' in settings
                   else settings.get('points', ()) if settings else ())
-        box = None if self.simplified_trigger else pixel_box(points, vis.shape)
+        box = None if self.simplified_trigger or self.without_grip else pixel_box(points, vis.shape)
         if box is not None:
             x1, y1, x2, y2 = box
             cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 165, 255), 2)
@@ -3368,7 +3532,7 @@ class MainWindow(QtWidgets.QWidget):
 
     def select_recording_trigger(self, mode):
         for control in (self.pinch_distance, self.pinch_hand, self.box_gold_fallback, self.stone_grip_margin):
-            control.setEnabled(mode != SIMPLIFIED)
+            control.setEnabled(mode == TRIGGER_MODES[0])
 
     def set_running(self, running):
         unlocked=not running and self.worker is None and self.comparison_process.state()==QtCore.QProcess.NotRunning
@@ -3542,7 +3706,15 @@ class MainWindow(QtWidgets.QWidget):
                     notes.append('New rubbing overlaps previous acid; contamination possible.')
                 self.acid_instruction.setText(' '.join(n for n in notes if n) or 'Acid result saved to PDF.')
             elif record.get('close_reason'):
-                self.phase_label.setText('FINALIZED | '+('Acid not confirmed' if record.get('acid_onset') is None else 'Material result unavailable'))
+                if record.get('acid_onset') is None:
+                    outcome = {
+                        'NOT_DETECTED': 'No acid detected',
+                        'DETECTED_UNVERIFIED': 'Acid detected, unverified',
+                        'CHECK_INCOMPLETE': 'Acid check incomplete',
+                    }.get(record.get('acid_status'), 'Acid not confirmed')
+                else:
+                    outcome = 'Material result unavailable'
+                self.phase_label.setText('FINALIZED | '+outcome)
                 self.acid_instruction.setText(material_result_text(record,prediction_text)+'. Audit evidence saved.')
 
     def refresh_preview(self):

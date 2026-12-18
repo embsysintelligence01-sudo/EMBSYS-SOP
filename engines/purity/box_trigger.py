@@ -61,17 +61,17 @@ def draw_hand_preview(frame, ts, preview, source_shape=None):
     return image
 
 
-def home_view(home, dets, frame):
-    """'gold' (raw gold masks cover the home mask), 'empty' (its pixels show white bench) or 'covered'."""
+def home_gold_fraction(home, dets, frame_shape):
+    """Count current gold coverage in the original jewel footprint."""
     x1, y1, x2, y2 = home.box
-    fh, fw = frame.shape[:2]
+    fh, fw = frame_shape[:2]
     cx1, cy1, cx2, cy2 = max(0, x1), max(0, y1), min(fw, x2), min(fh, y2)
     if cx2 <= cx1 or cy2 <= cy1:
-        return 'covered'
+        return 0.
     m = home.mask[cy1-y1:cy2-y1, cx1-x1:cx2-x1]
     n = int(np.count_nonzero(m))
     if n == 0:
-        return 'covered'
+        return 0.
     gold = np.zeros(m.shape, bool)
     for d in dets:
         dm = getattr(d, 'mask', None)
@@ -82,7 +82,20 @@ def home_view(home, dets, frame):
         ax1, ay1, ax2, ay2 = max(cx1, ox), max(cy1, oy), min(cx2, ox+w), min(cy2, oy+h)
         if ax2 > ax1 and ay2 > ay1:
             gold[ay1-cy1:ay2-cy1, ax1-cx1:ax2-cx1] |= np.asarray(dm)[ay1-oy:ay2-oy, ax1-ox:ax2-ox] > 0
-    if np.count_nonzero(gold & m)/n >= HOME_GOLD_FULL:
+    return np.count_nonzero(gold & m)/n
+
+
+def home_view(home, dets, frame):
+    """Current Logic also checks whether the footprint exposes the white bench."""
+    x1, y1, x2, y2 = home.box
+    fh, fw = frame.shape[:2]
+    cx1, cy1, cx2, cy2 = max(0, x1), max(0, y1), min(fw, x2), min(fh, y2)
+    if cx2 <= cx1 or cy2 <= cy1:
+        return 'covered'
+    m = home.mask[cy1-y1:cy2-y1, cx1-x1:cx2-x1]
+    if not m.any():
+        return 'covered'
+    if home_gold_fraction(home, dets, frame.shape) >= HOME_GOLD_FULL:
         return 'gold'
     hsv = cv2.cvtColor(np.ascontiguousarray(frame[cy1:cy2, cx1:cx2]), cv2.COLOR_BGR2HSV)[m]
     scale = pixel_scale(frame.shape)
@@ -150,6 +163,104 @@ class Home:
     empty_since: float | None = None
     confirmed_left: bool = False
     departure_at: float | None = None
+
+
+def pickup_home_candidates(homes, tracks, dets, frame, observation_ts, inside, scale, resting_dets=()):
+    """Current pickup evidence from fresh tracks and registered resting footprints."""
+    candidates = []
+    confirmed_ids = []
+    home_states = []
+    views = {}
+    # Thin jewellery (especially a bangle) can be segmented correctly but
+    # rejected by the bench colour filter. A strong detection matching one
+    # resting footprint is still positive occupancy evidence.
+    resting_ids = set()
+    for det in resting_dets:
+        if getattr(det, 'conf', 0.) < .5 or getattr(det, 'mask', None) is None:
+            continue
+        matches = [jid for jid, home in homes.items()
+                   if box_iou(det.box, home.box) >= .5]
+        if len(matches) == 1:
+            resting_ids.add(matches[0])
+    for track in tracks:
+        jid = track['id']
+        home = homes.get(jid)
+        visible = track['state'] == 'OK' and not track['in_hand'] and track['det_seen'] == observation_ts
+        mask = track['mask']
+        if home is None:
+            # A piece first seen in the work box cannot become a pickup.
+            if visible and not inside(track['pos']) and mask is not None and np.any(mask):
+                x, y = map(int, track['origin'])
+                h, w = mask.shape[:2]
+                homes[jid] = Home((x, y, x+w, y+h), np.asarray(mask) > 0)
+            elif track['in_hand'] or track['state'] in ('OCCLUDED', 'RUBBING', 'MISSING', 'LEFT_ROI'):
+                candidates.append(track)
+            home_states.append(f"J{jid} home learned" if jid in homes else f"J{jid} home unknown")
+            continue
+        view = 'gold' if jid in resting_ids else home_view(home, dets, frame)
+        views[jid] = view
+        home_states.append(f"J{jid} home {view}")
+        if view == 'empty':
+            if home.empty_since is None:
+                home.empty_since = observation_ts
+        else:
+            home.empty_since = None
+        if view == 'gold':
+            home.confirmed_left = False
+            home.departure_at = None
+        if home.empty_since is not None and observation_ts-home.empty_since + 1e-9 >= HOME_EMPTY_S:
+            if not home.confirmed_left:
+                home.departure_at = home.empty_since
+            home.confirmed_left = True
+        # Covered homes are provisional pickup candidates, as in the standalone.
+        # A fresh jewel resting outside the work area cannot take this gesture.
+        # A confirmed empty home outranks a stale/misattached position ID.
+        moved = np.linalg.norm(np.asarray(track['pos']) -
+                               np.array([(home.box[0]+home.box[2])/2,
+                                         (home.box[1]+home.box[3])/2])) > 40*scale
+        if view != 'gold' and (home.confirmed_left or moved or not visible or inside(track['pos'])):
+            candidates.append(track)
+            if home.confirmed_left:
+                confirmed_ids.append(jid)
+
+    return candidates, confirmed_ids, views, home_states
+
+
+def refresh_gallery_homes(homes, resting, source, tracks, dets, inside, scale):
+    """Refresh resting footprints only from stable gallery-supported detections."""
+    accepted=set()
+    for track in tracks:
+        jid=track['id'];mask=track.get('mask')
+        matches=[d for d in dets if getattr(d,'mask',None) is mask and
+                 getattr(d,'idres',None) is not None and d.idres[0]==jid and d.idres[1]>=.6]
+        if (track['state']!='OK' or track['in_hand'] or track['det_seen']!=source
+                or inside(track['pos']) or mask is None or not np.any(mask) or len(matches)!=1):continue
+        if sum(getattr(d,'idres',None) is not None and d.idres[0]==jid and d.idres[1]>=.6 for d in dets)!=1:continue
+        accepted.add(jid);position=np.asarray(track['pos'])
+        old=resting.get(jid)
+        if old is None or source-old[2]>2.5 or np.linalg.norm(position-old[1])>RETURN_MOVE_PX*scale:
+            resting[jid]=(source,position.copy(),source)
+        elif source>old[2]:
+            resting[jid]=(old[0],old[1],source)
+            if source-old[0]>=RETURN_STABLE_S:
+                x,y=map(int,track['origin']);h,w=mask.shape[:2]
+                homes[jid]=Home((x,y,x+w,y+h),np.asarray(mask)>0)
+    for jid in set(resting)-accepted:resting.pop(jid,None)
+
+
+def recognized_gold_arrivals(dets, eligible, views, inside):
+    """Current Logic's gallery-supported arrival in the working region."""
+    arrivals = set()
+    for det in dets:
+        result = getattr(det, 'idres', None)
+        if result is None or result[0] not in eligible or result[1] < .6:
+            continue
+        point = getattr(det, 'c', None)
+        if point is None:
+            point = (np.asarray(det.box[:2]) + det.box[2:]) / 2
+        if inside(point) and views.get(result[0]) != 'gold':
+            arrivals.add(result[0])
+    return arrivals
 
 
 class BoxRecordingTrigger:
@@ -236,12 +347,7 @@ class BoxRecordingTrigger:
             return None
         # A confident gallery answer on raw gold inside the work area can
         # recover an arrival even when the position tracker lost that box.
-        arrivals = set()
-        for det in dets:
-            result = getattr(det, 'idres', None)
-            if (inside(det.c) and result is not None and result[0] in eligible
-                    and result[1] >= .6 and views.get(result[0]) != 'gold'):
-                arrivals.add(result[0])
+        arrivals = recognized_gold_arrivals(dets, eligible, views, inside)
         owner, reason = None, None
         if len(arrivals) > 1:
             pickup.pop('arrival_probe',None)
@@ -358,24 +464,8 @@ class BoxRecordingTrigger:
                 or self.hand_error is not None or self.hands is None or not 0<=ts-source<=.5):
             self.gallery_resting.clear()
             return
-        accepted=set()
-        for track in tracks:
-            jid=track['id'];mask=track.get('mask')
-            matches=[d for d in dets if getattr(d,'mask',None) is mask and
-                     getattr(d,'idres',None) is not None and d.idres[0]==jid and d.idres[1]>=.6]
-            if (track['state']!='OK' or track['in_hand'] or track['det_seen']!=source
-                    or inside(track['pos']) or mask is None or not np.any(mask) or len(matches)!=1):continue
-            if sum(getattr(d,'idres',None) is not None and d.idres[0]==jid and d.idres[1]>=.6 for d in dets)!=1:continue
-            accepted.add(jid);position=np.asarray(track['pos'])
-            old=self.gallery_resting.get(jid)
-            if old is None or source-old[2]>2.5 or np.linalg.norm(position-old[1])>RETURN_MOVE_PX*getattr(self,'pixel_scale',1.):
-                self.gallery_resting[jid]=(source,position.copy(),source)
-            elif source>old[2]:
-                self.gallery_resting[jid]=(old[0],old[1],source)
-                if source-old[0]>=RETURN_STABLE_S:
-                    x,y=map(int,track['origin']);h,w=mask.shape[:2]
-                    self.homes[jid]=Home((x,y,x+w,y+h),np.asarray(mask)>0)
-        for jid in set(self.gallery_resting)-accepted:self.gallery_resting.pop(jid,None)
+        refresh_gallery_homes(self.homes, self.gallery_resting, source, tracks, dets, inside,
+                              getattr(self, 'pixel_scale', 1.))
 
     def observe(self, key, frame, ts, tracks, dets, settings, live_frame=None, live_ts=None):
         self.prepare(key)
@@ -425,50 +515,8 @@ class BoxRecordingTrigger:
             x, y = point
             return x1 <= x <= x2 and y1 <= y <= y2
 
-        candidates = []
-        confirmed_ids = []
-        home_states = []
-        views = {}
-        for track in tracks:
-            jid = track['id']
-            home = self.homes.get(jid)
-            visible = track['state'] == 'OK' and not track['in_hand'] and track['det_seen'] == observation_ts
-            mask = track['mask']
-            if home is None:
-                # A piece first seen in the work box cannot become a pickup.
-                if visible and not inside(track['pos']) and mask is not None and np.any(mask):
-                    x, y = map(int, track['origin'])
-                    h, w = mask.shape[:2]
-                    self.homes[jid] = Home((x, y, x+w, y+h), np.asarray(mask) > 0)
-                elif track['in_hand'] or track['state'] in ('OCCLUDED', 'RUBBING', 'MISSING', 'LEFT_ROI'):
-                    candidates.append(track)
-                home_states.append(f"J{jid} home learned" if jid in self.homes else f"J{jid} home unknown")
-                continue
-            view = home_view(home, dets, frame)
-            views[jid] = view
-            home_states.append(f"J{jid} home {view}")
-            if view == 'empty':
-                if home.empty_since is None:
-                    home.empty_since = observation_ts
-            else:
-                home.empty_since = None
-            if view == 'gold':
-                home.confirmed_left = False
-                home.departure_at = None
-            if home.empty_since is not None and observation_ts-home.empty_since + 1e-9 >= HOME_EMPTY_S:
-                if not home.confirmed_left:
-                    home.departure_at = home.empty_since
-                home.confirmed_left = True
-            # Covered homes are provisional pickup candidates, as in the standalone.
-            # A fresh jewel resting outside the work area cannot take this gesture.
-            # A confirmed empty home outranks a stale/misattached position ID.
-            moved = np.linalg.norm(np.asarray(track['pos']) -
-                                   np.array([(home.box[0]+home.box[2])/2,
-                                             (home.box[1]+home.box[3])/2])) > 40*self.pixel_scale
-            if view != 'gold' and (home.confirmed_left or moved or not visible or inside(track['pos'])):
-                candidates.append(track)
-                if home.confirmed_left:
-                    confirmed_ids.append(jid)
+        candidates, confirmed_ids, views, home_states = pickup_home_candidates(
+            self.homes, tracks, dets, frame, observation_ts, inside, self.pixel_scale)
 
         self.preview['detail'] = ', '.join(home_states) or 'No eligible jewel tracks'
         if box is None:

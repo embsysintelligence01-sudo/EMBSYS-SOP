@@ -94,6 +94,37 @@ def session_period(tests):
             +' | End: '+(stamp(max(ends)) if ends else 'Not captured')+' | IST')
 
 
+def acid_detector_timestamp(record):
+    visual = record.get('acid_visual_evidence') or {}
+    for timestamp in (visual.get('detector_timestamp'), record.get('possible_acid_first_at'),
+                      record.get('first_acid_candidate_at'), record.get('application_candidate_at')):
+        if timestamp is not None:
+            return timestamp
+    return None
+
+
+def acid_confirmation_summary(record):
+    """Report detector evidence separately from the confirmation outcome."""
+    if (record.get('multi_region') or {}).get('mode') == 'Multi-Region Logic':
+        return 'See individual acid tests'
+    if record.get('acid_onset') is not None:
+        return 'Acid confirmed'
+    status = record.get('acid_status')
+    detected = status == 'DETECTED_UNVERIFIED' or acid_detector_timestamp(record) is not None
+    reason = record.get('baseline_rejection_reason')
+    baseline = record.get('baseline_validation_status')
+    if detected and baseline == 'BASELINE_UNVERIFIED':
+        return 'Acid detected, unverified. Baseline unverified' + (
+            ' (' + reason.replace('_', ' ').lower() + ')' if reason else '')
+    if detected:
+        return 'Acid detected, unverified'
+    if status == 'NOT_DETECTED' and record.get('close_reason') == 'INACTIVITY_TIMEOUT' and record.get('last_live_acid_scan_at') is not None:
+        return 'No acid detected'
+    if record.get('close_reason') in ('NEXT_JEWEL_PICKUP', 'WIPE_AND_RERUB'):
+        return 'Acid check incomplete. Recording handed off early'
+    return 'Acid check incomplete'
+
+
 def event_rows(r):
     """Per-cycle audit events; hand visibility is never a missing interval."""
     rows=[]
@@ -123,6 +154,11 @@ def event_rows(r):
         status=('Complete' if duration>=1.9 else 'Incomplete; early application' if r.get('acid_onset') is not None else 'Incomplete; application not confirmed / session ended')
         if r.get('frame_counts',{}).get('baseline')==0:
             status='No usable baseline frames captured'
+        if r.get('baseline_validation_status') == 'BASELINE_UNVERIFIED':
+            status = 'Unverified'
+            reason = r.get('baseline_rejection_reason')
+            if reason:
+                status += ' | ' + reason.replace('_', ' ').lower()
         rows.append(['Baseline',when(start),when(stop),f'{duration:.2f} / 2.00 s',status])
     onset=r.get('acid_onset')
     if onset is not None:
@@ -151,7 +187,9 @@ def event_rows(r):
                          test['classification_status']+'; '+'; '.join(test.get('classification_blockers',[]))])
         if not regional:rows.append(['Acid detection','-','-','No verified tests','Rubbing evidence is reported independently'])
     else:
-        rows.append(['Acid application','-','-','Not confirmed','No verified application onset; reaction not started'])
+        candidate_at = acid_detector_timestamp(r)
+        rows.append(['Acid application',when(candidate_at) if candidate_at is not None else '-',
+                     '-','-',acid_confirmation_summary(r)])
     for event in r.get('acid_candidate_events',[]):
         rows.append(['Application check',when(event.get('candidate_at')),when(event.get('timestamp')),'-',
                      str(event.get('status',''))+(' | '+str(event['reason']) if event.get('reason') else '')])
@@ -161,9 +199,10 @@ def event_rows(r):
 
 
 def render_report(path,directory,jewels,tests,recording_problems,prediction_text,asset_resolver=None,simple_output=False):
-    # Unassigned pickups remain in the evidence archive and session manifest.
+    # Include acid evidence even when the recording has no jewel assignment.
     tests = [r for r in tests if r.get('jewel_id') is not None or
-             (r.get('recording_assignment') == 'PROVISIONAL' and r.get('recording_candidate_id') is not None)]
+             (r.get('recording_assignment') == 'PROVISIONAL' and r.get('recording_candidate_id') is not None)
+             or r.get('acid_onset') is not None or acid_detector_timestamp(r) is not None]
     recording_problems = [p for p in recording_problems
                           if p.get('recording_assignment') != 'UNASSIGNED' and not p.get('provisional_clip')]
     directory=Path(directory).resolve()
@@ -275,11 +314,11 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
             text(x+8,y+16,label+' unavailable',7,AMBER)
     header('Gold Loan SOP | Session Audit','Actual session evidence | Material prediction and process verification are separate')
     confirmed_tests=[r for r in tests if r.get('jewel_id') is not None]
-    completed=sum(r.get('acid_onset') is not None for r in confirmed_tests)
+    completed=sum(r.get('acid_onset') is not None for r in tests)
     has_multi=any((r.get('multi_region') or {}).get('mode')=='Multi-Region Logic' for r in tests)
     applications=sum((r['multi_region']['acid_application_count']
                       if (r.get('multi_region') or {}).get('mode')=='Multi-Region Logic'
-                      else int(r.get('acid_onset') is not None)) for r in confirmed_tests)
+                      else int(r.get('acid_onset') is not None)) for r in tests)
     summary=[('JEWELS',len(jewels)),('CONFIRMED TEST CYCLES',len(confirmed_tests)),
              ('VERIFIED ACID TESTS',applications) if has_multi else ('ACID CAPTURES',completed)]
     card_width=(W-56-20)/3
@@ -289,30 +328,52 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
     text(28,212,'JEWEL-LEVEL OUTCOMES',10,INK,True)
     y=232
     history = [r for r in tests if r.get('jewel_id') is None]
-    for r, other_attempts in jewel_summary_groups(confirmed_tests):
-        history.extend(other_attempts)
-        card_height = 126 if other_attempts else 100
+    confirmed_by_id = {r['jewel_id']: (r, earlier) for r, earlier in jewel_summary_groups(confirmed_tests)}
+    provisional_by_id = {}
+    for r in history:
+        if r.get('recording_assignment') == 'PROVISIONAL' and r.get('recording_candidate_id') is not None:
+            provisional_by_id.setdefault(r['recording_candidate_id'], []).append(r)
+    for jewel_id in sorted(by_id.keys() | confirmed_by_id.keys() | provisional_by_id.keys()):
+        confirmed, earlier = confirmed_by_id.get(jewel_id, (None, []))
+        provisional = provisional_by_id.get(jewel_id, [])
+        history.extend(earlier)
+        r = confirmed or max(provisional, default=None, key=lambda attempt: (
+            attempt.get('acid_onset') is not None, acid_detector_timestamp(attempt) is not None,
+            attempt.get('started') or 0))
+        has_history = bool(earlier or provisional)
+        card_height = (123 if has_history else 105) if r is not None else 65
         if y+card_height>H-50:
             footer();header('Session Audit | Continued','Jewel-level outcomes');y=132
-        jid=recording_label(r)
         box(28,y,W-56,card_height,PALE)
-        text(40,y+19,jid,12,TEAL,True)
-        picture(recording_photo(r,by_id),76,y+7,48,47,'No photo')
-        text(135,y+19,audit_outcome(r),10,INK,True)
+        text(40,y+19,f'J{jewel_id}',12,TEAL,True)
+        photo = recording_photo(r,by_id) if r is not None else by_id[jewel_id].get('image')
+        picture(photo,76,y+7,48,47,'No photo')
+        if r is None:
+            text(135,y+19,'NO RECORDING SAVED',10,INK,True)
+            y+=card_height+10
+            continue
+        outcome = audit_outcome(r) if confirmed is not None else 'PROVISIONAL RECORDING'
+        text(135,y+19,outcome,10,INK if confirmed is not None else AMBER,True)
+        lines(135,y+35,acid_confirmation_summary(r),width=58,size=8,limit=2)
         multi=r.get('multi_region')
         material=('Multi-region: '+multi['result_status'] if multi and multi['mode']=='Multi-Region Logic'
                   else 'Acid model: '+material_result_text(r,prediction_text))
-        lines(135,y+36,material,width=53,size=8,limit=3)
-        lines(135,y+62,'Contact: '+r.get('rubbing_contact_status','Not observed')+' | Mask: '+r.get('mask_evidence_status','Not established'),width=60,size=7,limit=2)
-        text(40,y+90,'Start: '+when(r.get('started'))+' | End: '+when(r.get('finished'))+' IST',8)
+        lines(135,y+53,material,width=53,size=8,limit=2)
+        lines(135,y+73,'Contact: '+r.get('rubbing_contact_status','Not observed')+' | Mask: '+r.get('mask_evidence_status','Not established'),width=60,size=7,limit=2)
+        text(40,y+98,'Start: '+when(r.get('started'))+' | End: '+when(r.get('finished'))+' IST',8)
         clip_button('rubbing',r.get('rubbing_clip'),W-160,y+13)
         clip_button('acid',r.get('acid_clip'),W-160,y+48)
         if r.get('compact_report'):
-            link('Open full jewel report',r['compact_report'],135,y+79,width=145)
-        if other_attempts:
-            text(40,y+108,f'Latest confirmed attempt shown. Earlier attempts in evidence history: {len(other_attempts)}.',7,AMBER)
+            link('Open full jewel report',r['compact_report'],W-152,y+90,width=115)
+        if has_history:
+            counts = []
+            if earlier:
+                counts.append(f'Earlier confirmed attempts: {len(earlier)}')
+            if provisional:
+                with_acid = sum(attempt.get('acid_onset') is not None for attempt in provisional)
+                counts.append(f'Provisional attempts: {len(provisional)} ({with_acid} with confirmed acid)')
+            text(40,y+113,' | '.join(counts),7,AMBER)
         y+=card_height+10
-    if not confirmed_tests:lines(28,y,'No confirmed jewellery test cycle was established.',90)
     y=max(y+15,580)
     if y>H-100:
         footer();header('Session Audit | Evidence legend','Read predictions and evidence quality independently');y=138
@@ -321,11 +382,11 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
     if not simple_output:link('Open session manifest',directory/'session.json',28,H-45)
     footer()
     if history:
-        header('Evidence history','Provisional identities and earlier confirmed attempts')
-        audit_table(['Recording','Attempt','Start','Identity / outcome'],[
+        header('Evidence history','Unconfirmed identities and earlier confirmed attempts')
+        audit_table(['Recording','Attempt','Start','Identity / acid outcome'],[
             [recording_label(r),r.get('cycle_id','Not recorded'),when(r.get('started')),
              ('Identity unconfirmed' if r.get('jewel_id') is None else 'Earlier confirmed attempt')
-             +' / '+audit_outcome(r)] for r in sorted(history,key=lambda r:r.get('started') or 0)],
+             +' / '+acid_confirmation_summary(r)] for r in sorted(history,key=lambda r:r.get('started') or 0)],
             [135,120,75,W-386],130,'Retained recordings')
         footer()
     for r in tests:
@@ -337,6 +398,7 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         photo_caption=('GRIP-TRIGGER IMAGE / SEGMENTATION UNAVAILABLE'
                        if r.get('recording_jewel_image_source')=='GRIP_TRIGGER_FALLBACK' else
                        'CANDIDATE JEWELLERY / UNCONFIRMED ID' if r.get('recording_assignment')=='PROVISIONAL' else
+                       'RECORDING IMAGE / JEWEL ID UNASSIGNED' if r.get('jewel_id') is None else
                        'ORIGINAL JEWELLERY / CYCLE')
         text(105,133,photo_caption,8)
         text(105,151,jid+' | '+str(r.get('cycle_id','legacy record')),10,INK,True)
@@ -348,7 +410,12 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         target=r.get('acid_target_status')
         acid=('OVERLAPPING' if target=='ACID_OVERLAPS_NEW_RUB' else 'PARTIAL OVERLAP' if target=='ACID_PARTIALLY_OVERLAPS_NEW_RUB' else 'DIFFERENT LOCATION' if target=='ACID_AT_DIFFERENT_LOCATION' else 'COMPARISON UNAVAILABLE' if r.get('acid_onset') is not None else 'NOT CONFIRMED')
         visual=r.get('acid_visual_evidence') or {}
-        if visual.get('fallback_fields') and r.get('acid_onset') is None:acid='DETECTED - UNVERIFIED'
+        detector_at = acid_detector_timestamp(r)
+        unverified_detection = r.get('acid_onset') is None and detector_at is not None
+        if unverified_detection:
+            acid='DETECTED - UNVERIFIED'
+        elif r.get('acid_onset') is None:
+            acid=acid_confirmation_summary(r).split('.')[0].upper()
         contact_caption=when(contact_at)+' | '+contact_note
         mask_photo,mask_at,mask_note,verified_mask=rubbed_mark(r)
         mask_caption=when(mask_at)+' | '+mask_note
@@ -366,8 +433,15 @@ def render_report(path,directory,jewels,tests,recording_problems,prediction_text
         acid_caption+=' | '+str(r.get('acid_evidence_source',r.get('evidence_source','LIVE / RECORDED MODEL')))
         if visual.get('fallback_fields'):
             acid_caption+=' | Detector confidence '+format(visual.get('detector_confidence') or 0,'.1%')+'; visual capture unverified'
-        verified_acid=target=='ACID_OVERLAPS_NEW_RUB'
-        panel(28,444,264,238,'03 / Acid placement',r.get('acid_rub_comparison_image') or r.get('acid_detection_image'),acid_caption,
+        acid_photo = r.get('acid_rub_comparison_image') or r.get('acid_detection_image')
+        if unverified_detection:
+            acid_photo = r.get('acid_detection_image') or visual.get('raw_source_image') or acid_photo
+            acid_caption = 'Detector: '+when(detector_at)
+            if visual.get('detector_confidence') is not None:
+                acid_caption += ' | '+format(visual['detector_confidence'], '.1%')+' confidence'
+            acid_caption += ' | '+acid_confirmation_summary(r)
+        verified_acid=target=='ACID_OVERLAPS_NEW_RUB' and not unverified_detection
+        panel(28,444,264,238,'03 / Acid detector' if unverified_detection else '03 / Acid placement',acid_photo,acid_caption,
               status='VERIFIED - OVERLAPPING' if verified_acid else acid,verified=verified_acid)
         reaction_caption=when(r.get('reaction_first_timestamp'))+' / '+when(r.get('reaction_last_timestamp'))+' | '+str(round(r.get('usable_reaction_seconds',0),2))+' s usable of 5.0 s requested'
         if visual.get('fallback_fields'):

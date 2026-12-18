@@ -128,6 +128,37 @@ class BaselineActivityHandoffTests(unittest.TestCase):
             self.assertEqual(100.6, active['baseline_at'])
             self.assertEqual(101.5, active['post_rub_at'])
 
+    def test_live_baseline_can_validate_when_recorder_misses_exact_frame(self):
+        with monitor_case() as (monitor, _):
+            active = self.start(monitor)
+            active.update(post_rub_at=100.2, baseline_candidate_cutoff=100.8)
+            active['poses'].append((100.4, QUAD))
+            frame = scene(mark=True)
+            monitor._buffer_baseline(active, frame, QUAD, 100.4)
+            monitor._request_baseline_hands(active, frame, QUAD, 100.4)
+            self.assertFalse(monitor.journal.between(100.4, 100.4))
+            monitor._promote_live_comparison(active)
+            self.assertEqual(100.4, active['validated_baseline']['timestamp'])
+
+    def test_buffered_acid_uses_preserved_detector_frame_when_journal_misses_it(self):
+        with monitor_case() as (monitor, _):
+            active = self.start(monitor)
+            active.update(baseline_at=100.4, baseline_candidate_cutoff=100.8,
+                          fresh_gate=Mock(), poses=[(100.8, QUAD)])
+            active['fresh_gate'].check.return_value = (DETECTION, 'candidate')
+            verifier = Mock()
+            image = scene(acid=True)
+            source = monitor._picture(active['directory'], 'detector_source', image)
+            active['acid_visual_candidates'] = [dict(timestamp=100.8, source_image=source)]
+            active['possible_acid_events'] = [dict(timestamp=100.8, baseline_cutoff_eligible=True,
+                                                   detections=[DETECTION])]
+            self.assertFalse(monitor.journal.between(100.8, 100.8))
+            with patch.object(monitor, '_application_verifier', return_value=verifier), \
+                    patch.object(monitor, '_comparison_obstruction', return_value=None):
+                monitor._offer_buffered_application(active, 101.)
+            verifier.offer.assert_called_once()
+            self.assertEqual(100.8, verifier.offer.call_args.args[-1])
+
     def test_five_pickups_advance_through_unverified_baseline_waiting_acid_and_reaction(self):
         with monitor_case() as (monitor, events):
             monitor._queue_finalization = Mock()
@@ -174,6 +205,42 @@ class BaselineActivityHandoffTests(unittest.TestCase):
             self.assertFalse(waiting.done())
             self.assertEqual(1, len(old['multi_observations']))
 
+    def test_inflight_acid_result_uses_the_source_frame_owner_at_handoff(self):
+        for source, expected in ((100.8, 'DETECTED_UNVERIFIED'), (101., 'CHECK_INCOMPLETE')):
+            with self.subTest(source=source), monitor_case() as (monitor, _):
+                old = self.start(monitor)
+                frame = scene(acid=True)
+                monitor.journal.offer(frame, source)
+                job = Future()
+                job.set_running_or_notify_cancel()
+                monitor.acid_job, monitor.acid_job_owner = job, old['id']
+                monitor.acid_context = (frame, QUAD, True, True, False)
+                new = pickup(monitor, 2, 101.)
+                self.assertEqual(2, new['jewel_id'])
+                self.assertFalse(monitor.tests)
+
+                job.set_result((source, old['id'], [DETECTION]))
+                monitor.drain_finalization()
+                [record] = monitor.tests
+                self.assertEqual(1, record['jewel_id'])
+                self.assertEqual(expected, record['acid_status'])
+                self.assertIsNone(record['acid_onset'])
+                self.assertIsNone(new.get('possible_acid_first_at'))
+                if source < 101.:
+                    self.assertEqual(source, record['acid_visual_evidence']['detector_timestamp'])
+
+    def test_inactivity_reports_no_acid_only_after_a_post_rub_detector_scan(self):
+        for scanned in (False, True):
+            with self.subTest(scanned=scanned), monitor_case() as (monitor, _):
+                old = self.start(monitor)
+                if scanned:
+                    monitor._acid_observation(111.9, old['id'], [], (scene(), QUAD, True, True))
+                monitor._finish(113., reason='INACTIVITY_TIMEOUT')
+                monitor.drain_finalization()
+                self.assertIsNone(monitor.active)
+                self.assertEqual('NOT_DETECTED' if scanned else 'CHECK_INCOMPLETE',
+                                 monitor.tests[0]['acid_status'])
+
     def test_mark_removal_and_owned_new_contact_start_fresh_attempt(self):
         with monitor_case() as (monitor, _):
             monitor._queue_finalization = Mock()
@@ -200,6 +267,29 @@ class BaselineActivityHandoffTests(unittest.TestCase):
             self.assertIsNone(monitor._first_acid_candidate(new))
             self.assertTrue(Path(old['pickup_image']).exists())
             self.assertNotIn(1, monitor.captured_ids)
+
+    def test_simplified_rerub_keeps_current_logic_handoff_and_identity_episode(self):
+        from engines.purity.hand_entry import HandEntries, LiveJewelEvidence
+        with monitor_case() as (monitor, _):
+            monitor._queue_finalization = Mock()
+            old = self.start(monitor)
+            monitor.simplified_trigger = True
+            monitor.hand_entries = HandEntries()
+            monitor.live_jewel_evidence = LiveJewelEvidence()
+            old['_entry_identity'] = monitor.live_jewel_evidence.entry_episode(100., ['Left'])
+            old['recording_trigger']['trigger_hands'] = ['Left']
+            old['reference'] = RubReference(Photos(), scene(), 99.9, QUAD)
+            old['mask'] = old['reference'].after(Photos(), scene(mark=True), 100.5, QUAD)
+            for at in (101.1, 101.4, 101.7):
+                monitor._observe_wipe(old, scene(), QUAD, at)
+            evidence = dict(contact(102., scene(mark=True), confirmed=True), cycle_token=old['id'])
+            new = monitor._restart_after_wipe(old, snap(102., held=1), evidence,
+                                             dict(box=evidence['box'], det_seen=102.), False)
+            self.assertEqual('WIPE_AND_RERUB', old['close_reason'])
+            self.assertEqual(old['jewel_id'], new['jewel_id'])
+            self.assertEqual(102., new['_entry_identity']['timestamp'])
+            self.assertEqual(('Left',), new['_entry_identity']['trigger_hands'])
+            self.assertIsNone(new['validated_baseline'] if 'validated_baseline' in new else new['baseline_at'])
 
 
 if __name__ == '__main__':

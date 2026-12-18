@@ -64,8 +64,83 @@ class ReportLayoutTests(unittest.TestCase):
             record=dict(jewel_id=None,recording_candidate_id=2,recording_assignment='PROVISIONAL')
             with patch('audit_report.cv2.imread',wraps=cv2.imread) as images:
                 render_report(root/'report.pdf',root,[dict(id=2,image=str(photo))],[record],[],lambda p:'Unavailable')
-            self.assertEqual(1,sum(call.args[0]==str(photo) for call in images.call_args_list))
+            self.assertEqual(2,sum(call.args[0]==str(photo) for call in images.call_args_list))
             self.assertIsNone(record['jewel_id'])
+
+    @unittest.skipUnless(shutil.which('pdftotext'),'pdftotext required')
+    def test_first_page_includes_provisional_jewels_and_keeps_each_attempt(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'report.pdf'
+            records = [dict(jewel_id=1, started=100), dict(jewel_id=3, started=110)]
+            for candidate, cycle, started, acid_onset in (
+                (2, 'j2-acid', 120, 124), (4, 'j4-acid', 130, 134), (4, 'j4-retry', 140, None)
+            ):
+                records.append(dict(cycle_id=cycle, recording_assignment='PROVISIONAL',
+                                    recording_candidate_id=candidate, jewel_id=None, started=started,
+                                    finished=started+10, acid_onset=acid_onset))
+            render_report(output, root, [dict(id=j) for j in (1, 2, 3, 4)], records, [], str)
+            first_page = subprocess.check_output(
+                ['pdftotext', '-f', '1', '-l', '1', str(output), '-'], text=True)
+            for jewel in ('J1', 'J2', 'J3', 'J4'):
+                self.assertIn(jewel, first_page.split())
+            self.assertEqual(2, first_page.count('PROVISIONAL RECORDING'))
+            self.assertIn('Acid confirmed', first_page)
+            self.assertIn('Provisional attempts: 2 (1 with confirmed acid)', first_page)
+            full_report = subprocess.check_output(['pdftotext', str(output), '-'], text=True)
+            for cycle in ('j2-acid', 'j4-acid', 'j4-retry'):
+                self.assertIn(cycle, full_report)
+            self.assertEqual(2, full_report.count('J4 (provisional recording) | Rubbing and Acid Evidence'))
+
+    def test_provisional_report_distinguishes_acid_detection_from_unverified_baseline(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'report.pdf'
+            record = dict(jewel_id=None, recording_candidate_id=3, recording_assignment='PROVISIONAL',
+                          started=100, finished=120, baseline_at=106,
+                          possible_acid_first_at=107, acid_status='NOT_DETECTED',
+                          baseline_validation_status='BASELINE_UNVERIFIED',
+                          baseline_rejection_reason='BASELINE_CLEARANCE_NOT_SUSTAINED')
+            render_report(output, root, [dict(id=3)], [record], [], str)
+            pdf_text = subprocess.check_output(['pdftotext', str(output), '-'], text=True)
+            self.assertIn('J3 (provisional recording)', pdf_text)
+            self.assertIn('DETECTED - UNVERIFIED', pdf_text)
+            self.assertIn('baseline clearance not sustained', ' '.join(pdf_text.split()))
+
+    def test_unassigned_acid_candidate_includes_detector_photo_and_time(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'report.pdf'
+            photo = root / 'acid-candidate.jpg'
+            cv2.imwrite(str(photo), np.full((40, 40, 3), 100, np.uint8))
+            record = dict(cycle_id='candidate-only', jewel_id=None, recording_assignment='UNASSIGNED',
+                          started=100, finished=120, acid_detection_image=str(photo),
+                          acid_visual_evidence=dict(detector_timestamp=107, detector_confidence=.91),
+                          baseline_validation_status='BASELINE_UNVERIFIED')
+            with patch('audit_report.cv2.imread', wraps=cv2.imread) as images:
+                render_report(output, root, [], [record], [], str)
+            self.assertIn(str(photo), [call.args[0] for call in images.call_args_list])
+            pdf_text = subprocess.check_output(['pdftotext', str(output), '-'], text=True)
+            self.assertIn('Unassigned | Rubbing and Acid Evidence', pdf_text)
+            self.assertIn('DETECTED - UNVERIFIED', pdf_text)
+            self.assertIn('Detector: '+when(107), pdf_text)
+
+    def test_report_distinguishes_completed_acid_check_from_early_pickup(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'report.pdf'
+            records = [
+                dict(jewel_id=1, started=100, finished=115, acid_status='NOT_DETECTED',
+                     close_reason='INACTIVITY_TIMEOUT', last_live_acid_scan_at=114.8),
+                dict(jewel_id=2, started=116, finished=120, acid_status='CHECK_INCOMPLETE',
+                     close_reason='NEXT_JEWEL_PICKUP'),
+            ]
+            spy = Mock(wraps=Canvas(str(output)))
+            with patch('audit_report.canvas.Canvas', return_value=spy):
+                render_report(output, root, [dict(id=1), dict(id=2)], records, [], str)
+            strings = ' '.join(call.args[2] for call in spy.drawString.call_args_list)
+            self.assertIn('NO ACID DETECTED', strings)
+            self.assertIn('ACID CHECK INCOMPLETE', strings)
 
     def test_report_hides_unassigned_cycles_and_review_clips(self):
         with tempfile.TemporaryDirectory() as temporary:

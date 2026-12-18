@@ -11,7 +11,9 @@ def retain_candidate(attempt,timestamp,detections):
     detection=max(detections,key=lambda d:d.get('confidence',0))
     box=np.asarray(detection.get('bbox',()),float)
     if box.shape!=(4,) or not np.isfinite(box).all() or np.any(box[2:]<=box[:2]):return
-    attempt.setdefault('possible_acid_first_at',float(timestamp))
+    first = attempt.get('possible_acid_first_at')
+    if first is None or timestamp < first:
+        attempt['possible_acid_first_at'] = float(timestamp)
     candidates=attempt.setdefault('acid_visual_candidates',[])
     boundary=attempt.get('acid_monitoring_started_at') or attempt.get('post_rub_at') or attempt['started']
     match=next((c for c in candidates if box_iou(c['bbox'],box)>=.2),None)
@@ -44,7 +46,10 @@ def save_visual_evidence(monitor,attempt,record):
     for candidate in candidates:
         if candidate['timestamp'] in sources:candidate['source_image']=sources[candidate['timestamp']]
     resolved=resolved_candidate_times(attempt)
-    candidates=[c for c in candidates if attempt['started']<=c['timestamp']<=attempt['finished']]
+    end = attempt.get('activity_finished', attempt['finished'])
+    handoff = attempt.get('close_reason') in ('NEXT_JEWEL_PICKUP', 'WIPE_AND_RERUB')
+    candidates = [c for c in candidates if attempt['started'] <= c['timestamp'] <= end
+                  and not (handoff and c['timestamp'] == end)]
     if not candidates:return
     boundary=attempt.get('acid_monitoring_started_at') or attempt.get('post_rub_at') or attempt.get('post_rub_contact_at') or attempt['started']
     candidate=min(candidates,key=lambda c:(not bool(c.get('source_image')),c['timestamp'] in resolved,

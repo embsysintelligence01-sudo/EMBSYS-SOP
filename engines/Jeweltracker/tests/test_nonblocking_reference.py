@@ -70,6 +70,34 @@ class NonblockingReferenceTests(unittest.TestCase):
             s=snap(100.2);s['tracks']=[];m.step(s)
             self.assertIsNone(a['baseline_at'])
 
+    def test_simplified_uses_current_candidate_departure_and_baseline_obstructions(self):
+        from test_baseline_activity_handoff import HandChecks
+        from engines.purity.hand_entry import HandEntries
+        from engines.purity.pickup_trigger import visibility
+        for simplified in (False, True):
+            with self.subTest(simplified=simplified), monitor_case() as (m, _):
+                m.enable_hand_baselines(HandChecks())
+                a = self.start(m)
+                m.simplified_trigger = simplified
+                m.hand_entries = HandEntries()
+                a.update(jewel_id=None, recording_candidate_ids=[1], identity_status='MISSED_OR_AMBIGUOUS')
+                with patch.object(m, '_select_hand_entry_cycle'), patch.object(m, '_select_box_cycle'):
+                    for at in (100.2, 100.4, 100.6):
+                        s = dict(snap(at, frame=scene(mark=True)), box_settings={'points': ()})
+                        s['tracks'][0].update(box=(285, 85, 315, 115), fresh_gold=True)
+                        s['tracks'][1].update(box=(125, 105, 145, 140), fresh_gold=True, in_hand=False)
+                        self.assertEqual(visibility(s['tracks'][0], at, False),
+                                         m._track_visibility(s['tracks'][0], at, False))
+                        m.step(s)
+                self.assertEqual('PROVISIONAL_PICKUP_CANDIDATE', a['rub_departure']['association'])
+                self.assertEqual(100.2, a['post_rub_at'])
+                self.assertTrue(a['baseline_candidates'])
+                self.assertTrue(all(not item['held_jewels'] for item in a['baseline_candidates']))
+                self.assertIsNotNone(a['validated_baseline'])
+                m._acid_observation(101., a['id'], [DETECTION], (scene(acid=True), QUAD, True, True))
+                m._verify_application(a, scene(acid=True), QUAD, 101.3, True, True)
+                self.assertIsNotNone(a['acid_onset'])
+
     def test_candidate_then_resumed_contact_cannot_replace_frozen_reference(self):
         with monitor_case() as (m,events):
             a=self.start(m);a['post_rub_at']=100.25

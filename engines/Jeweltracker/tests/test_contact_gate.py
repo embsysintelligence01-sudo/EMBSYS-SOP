@@ -13,9 +13,22 @@ from rubbing_recovery import recover_contact
 from session_evidence import FrameJournal
 from test_continuous_testing import scene, STONE, QUAD, Photos
 from test_sop_revision import monitor_case, snap, contact
+from engines.purity.hand_entry import WITHOUT_GRIP
+from engines.purity.tracking_optimization import ExperimentalConfiguration
 
 
 class ContactWorkerGateTests(unittest.TestCase):
+    def test_without_grip_arms_stone_contact_with_saved_grip_settings(self):
+        w = self.worker()
+        w.set_recording_settings({'pinch_px': 70})
+        w.configure_experiments(ExperimentalConfiguration(trigger_mode=WITHOUT_GRIP))
+        self.assertFalse(w.simplified_trigger)
+        start = time.time()
+        w.continuous_event('begin', jewel_id=1, token='j1', timestamp=start)
+        self.observe(w, 'j1')
+        self.assertEqual('j1', w.rubber.ev['cycle_token'])
+        self.assertIsNotNone(w.continuous_overlap_trigger)
+
     def worker(self):
         w=app.Worker(0,[(0,0),(399,0),(399,299),(0,299)],continuous=True)
         w.mode='LOCKED'
@@ -37,6 +50,13 @@ class ContactWorkerGateTests(unittest.TestCase):
         self.assertIsNone(w.rubber.ev)
         self.assertFalse(w.rubber.active)
         w.rubber.observe.assert_not_called()
+
+    def test_simplified_contact_is_published_with_the_recording_token(self):
+        w = self.worker()
+        w.simplified_trigger = True
+        w.continuous_event('begin', jewel_id=None, token='entry', timestamp=time.time())
+        w._observe_stone_contact(scene(), time.time(), STONE, w.flow_revision, 'entry')
+        self.assertEqual('entry', w.rub_ev['cycle_token'])
 
     def test_only_active_cycle_accepts_contact_and_new_cycle_resets_motion(self):
         w=self.worker();start=time.time()
@@ -77,6 +97,58 @@ class ContactWorkerGateTests(unittest.TestCase):
 
 
 class ContactMonitorGateTests(unittest.TestCase):
+    def test_without_grip_uses_hand_entry_and_preserves_contact_gate(self):
+        with monitor_case() as (monitor, _):
+            monitor.set_experimental_configuration(
+                ExperimentalConfiguration(trigger_mode=WITHOUT_GRIP).manifest())
+            monitor._box_cue = Mock(side_effect=AssertionError('Grip detection was invoked'))
+            source = dict(snap(100, held=1), box_settings={'pinch_px': 70},
+                          overlap_trigger_required=True)
+            trigger = dict(source='HAND_ENTRY', timestamp=100., confirmed_at=100.,
+                           pickup_id='entry', trigger_hands=['Left'], provisional=True)
+            monitor._hand_entry_cue = Mock(return_value=(trigger, source['frame']))
+            monitor.step(source)
+            monitor._hand_entry_cue.return_value = None
+            self.assertEqual(1, monitor.active['jewel_id'])
+            self.assertTrue(monitor.active['overlap_trigger_required'])
+            monitor.step(dict(snap(100.2, held=1, contact=contact(100.2, confirmed=True)),
+                              box_settings={'pinch_px': 70}))
+            self.assertIsNone(monitor.active['contact'])
+            trigger = dict(cycle_token=monitor.active['id'], timestamp=100.3,
+                           confirmed_at=100.4, frames=2)
+            monitor.step(dict(snap(100.4, held=1, contact=contact(100.4, confirmed=True)),
+                              box_settings={'pinch_px': 70}, rubbing_trigger=trigger))
+            self.assertEqual(100.4, monitor.active['contact']['timestamp'])
+            monitor._box_cue.assert_not_called()
+
+    def test_without_grip_records_before_jewel_is_visible_and_attaches_late_identity(self):
+        with monitor_case() as (monitor, events):
+            monitor.set_experimental_configuration(
+                ExperimentalConfiguration(trigger_mode=WITHOUT_GRIP).manifest())
+            source = snap(100.)
+            trigger = dict(source='HAND_ENTRY', timestamp=100., confirmed_at=100.,
+                           pickup_id='entry', trigger_hands=['Left'], provisional=True)
+            monitor._hand_entry_cue = Mock(return_value=(trigger, source['frame']))
+            monitor.step(source)
+            activity = monitor.active
+            self.assertIsNone(activity['jewel_id'])
+            self.assertEqual('HAND_ENTRY', activity['recording_trigger']['source'])
+            monitor._hand_entry_cue.return_value = None
+            monitor.step(snap(100.2, held=1))
+            monitor.step(snap(100.6, held=1))
+            self.assertIs(activity, monitor.active)
+            self.assertEqual(1, activity['jewel_id'])
+            self.assertEqual(1, sum(kind == 'begin' for kind, _ in events))
+            self.assertTrue(any(kind == 'identity_confirmed' for kind, _ in events))
+
+    def test_without_grip_waits_for_hand_entry_when_tracking_reports_pickup(self):
+        with monitor_case() as (monitor, _):
+            monitor.set_experimental_configuration(
+                ExperimentalConfiguration(trigger_mode=WITHOUT_GRIP).manifest())
+            monitor._hand_entry_cue = Mock(return_value=None)
+            monitor.step(snap(100., held=1))
+            self.assertIsNone(monitor.active)
+
     def test_stone_motion_or_rubbing_signal_without_pickup_cannot_start_recording(self):
         with monitor_case() as (m,events):
             for ts in (100,100.2,100.4):

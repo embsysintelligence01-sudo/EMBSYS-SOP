@@ -16,6 +16,7 @@ from acid_test.onnx_detector import Detection, OnnxAcidDetector
 from acid_test.integration import AcidTestThread, AcidModelCache
 from acid_test.runtime import TemporalMobileNet, latest_temporal_model_path
 from acidphintegration.auto_sop import AutoSOP, analyze_paper, FRESH_FRAMES
+from shared.inference.model_registry import model_path
 
 
 FRAME = np.full((100, 160, 3), 80, np.uint8)
@@ -441,7 +442,7 @@ class LocalModelTests(unittest.TestCase):
         result=model.predict([FRAME],[FRAME],[FRAME])
         self.assertIn(result['prediction'],('gold_22k','non_gold','invalid'))
         self.assertEqual({'gold_22k','non_gold','invalid'},set(result['probabilities']))
-        detector=OnnxAcidDetector(Path(tracker.SCRIPT_DIR)/'acid_test/models/acid_detector.onnx')
+        detector=OnnxAcidDetector(model_path('purity.acid_detector'))
         detections,elapsed=detector.predict(FRAME,.6)
         self.assertIsInstance(detections,list)
         self.assertGreater(elapsed,0)

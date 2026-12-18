@@ -35,6 +35,7 @@ class PaddedAcidDetectionTests(unittest.TestCase):
     def test_crop_maps_boxes_back_and_filters_padding_only_detections(self):
         monitor = ContinuousMonitor.__new__(ContinuousMonitor)
         monitor.detector_lock = threading.Lock()
+        monitor.evidence_mode = 'Current Logic'
         monitor.detector = Mock()
         monitor.detector.predict.return_value = ([
             SimpleNamespace(bbox=(27, 37, 47, 67), confidence=.84),
@@ -46,6 +47,23 @@ class PaddedAcidDetectionTests(unittest.TestCase):
         np.testing.assert_array_equal(frame[43:216, 63:236], cropped)
         self.assertEqual(ACID_DETECTION_CONFIDENCE, threshold)
         self.assertEqual([dict(bbox=(90, 80, 110, 110), confidence=.84)], found)
+
+    def test_completed_live_inference_is_available_after_its_cycle_closes(self):
+        with monitor_case() as (monitor, _):
+            cancelled = threading.Event()
+            monitor.acid_cancellations['cycle'] = cancelled
+            monitor.detector = Mock()
+
+            def predict(*args):
+                cancelled.set()
+                return [SimpleNamespace(bbox=(27, 37, 47, 67), confidence=.84)], 0.
+
+            monitor.detector.predict.side_effect = predict
+            timestamp, owner, found = monitor._detect(scene(), 10, STONE, 'cycle')
+            self.assertEqual((10, 'cycle'), (timestamp, owner))
+            self.assertEqual([dict(bbox=(90, 80, 110, 110), confidence=.84)], found)
+            self.assertEqual([], monitor._detect(scene(), 11, STONE, 'cycle')[2])
+            monitor.detector.predict.assert_called_once()
 
     def test_empty_crop_does_not_call_model(self):
         monitor = ContinuousMonitor.__new__(ContinuousMonitor)

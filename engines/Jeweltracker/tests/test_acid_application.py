@@ -287,7 +287,7 @@ class ApplicationFlowTests(unittest.TestCase):
                 image=scene(acid=True);image[70:90,90:210]=skin
                 m.journal.offer(image,ts);a['poses'].append((ts,QUAD.copy()))
             m.journal.queue.join()
-            m._detect=lambda frame,ts,stone,cid:(ts,cid,[DETECTION])
+            m._detect=lambda frame,ts,stone,cid,**kwargs:(ts,cid,[DETECTION])
             recovery=dict(a,stop_search=threading.Event())
             onset,best,_,_=m._search_recording(recovery,100.2,101)
             self.assertAlmostEqual(100.2,onset)
@@ -374,7 +374,7 @@ class ApplicationFlowTests(unittest.TestCase):
             a['fresh_gate']=FreshAcidGate(np.zeros((256,256),np.uint8),scene(),QUAD)
             narrow=dict(DETECTION,bbox=(134,80,141,160))
             m.detector=m.classifier=Mock()
-            m._detect=lambda frame,ts,stone,cid:(ts,cid,[narrow])
+            m._detect=lambda frame,ts,stone,cid,**kwargs:(ts,cid,[narrow])
             image=needle()
             for i in range(31):
                 ts=100.2+i*.2
@@ -420,7 +420,7 @@ class ApplicationFlowTests(unittest.TestCase):
                     image=needle() if i<3 else scene(acid=remaining_patch)
                     m.journal.offer(image,ts);a['poses'].append((ts,QUAD.copy()))
                 m.journal.queue.join()
-                m._detect=lambda frame,ts,stone,cid:(ts,cid,[DETECTION])
+                m._detect=lambda frame,ts,stone,cid,**kwargs:(ts,cid,[DETECTION])
                 recovery=dict(a,stop_search=threading.Event())
                 observed,best,_,_=m._search_recording(recovery,100.2,102.4)
                 if remaining_patch:
