@@ -125,6 +125,54 @@ class ReportLayoutTests(unittest.TestCase):
             self.assertIn('DETECTED - UNVERIFIED', pdf_text)
             self.assertIn('Detector: '+when(107), pdf_text)
 
+    @unittest.skipUnless(shutil.which('pdftotext'), 'pdftotext required')
+    def test_summary_uses_strongest_attempt_and_keeps_unverified_acid_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'report.pdf'
+            clip = root / 'candidate.avi'
+            clip.touch()
+            records = [
+                dict(jewel_id=1, cycle_id='completed-test-2', started=100, finished=110,
+                     acid_onset=104, reaction_observation_end=109, mask_evidence_status='UNCONFIRMED'),
+                dict(jewel_id=1, cycle_id='partial-retest', started=120, finished=125,
+                     acid_onset=124, reaction_observation_end=125, mask_evidence_status='VERIFIED'),
+                dict(jewel_id=1, cycle_id='later-candidate-test-7', started=130, finished=140,
+                     acid_status='DETECTED_UNVERIFIED'),
+                dict(jewel_id=2, cycle_id='unverified-baseline', started=150, finished=160,
+                     acid_status='DETECTED_UNVERIFIED', baseline_validation_status='BASELINE_UNVERIFIED',
+                     acid_candidate_clip={'path': str(clip)}, reaction_first_timestamp=153,
+                     reaction_last_timestamp=157, acid_visual_evidence={'detector_timestamp': 153,
+                                                                        'fallback_fields': ['acid_image']}),
+                dict(jewel_id=2, started=170, finished=175, mask_evidence_status='VERIFIED'),
+                dict(jewel_id=3, started=180, finished=185, mask_evidence_status='VERIFIED'),
+                dict(jewel_id=None, recording_assignment='PROVISIONAL', recording_candidate_id=3,
+                     cycle_id='provisional-with-acid', started=190, finished=200, acid_onset=194),
+                dict(jewel_id=4, cycle_id='hand-entry-with-no-test', started=200, finished=203,
+                     recording_trigger={'source': 'HAND_ENTRY'}),
+                dict(jewel_id=None, recording_assignment='PROVISIONAL', recording_candidate_id=5,
+                     cycle_id='provisional-with-mask', recording_trigger={'source': 'HAND_ENTRY'},
+                     started=210, finished=215, mask_evidence_status='VERIFIED'),
+            ]
+            spy = Mock(wraps=Canvas(str(output)))
+            with patch('audit_report.canvas.Canvas', return_value=spy):
+                render_report(output, root, [dict(id=j) for j in range(1, 6)], records, [], str)
+            first_page = subprocess.check_output(['pdftotext', '-f', '1', '-l', '1', str(output), '-'], text=True)
+            for jewel in ('J1', 'J2', 'J3', 'J4', 'J5'):
+                self.assertIn(jewel, first_page.split())
+            for selected_at in (100, 150, 180, 210):
+                self.assertIn('Start: '+when(selected_at), first_page)
+            for other_at in (120, 130, 170, 190):
+                self.assertNotIn('Start: '+when(other_at), first_page)
+            self.assertIn('Baseline unverified', first_page)
+            self.assertIn('Gold/non-gold classification pending', first_page)
+            self.assertIn(clip.as_uri(), [call.args[0] for call in spy.linkURL.call_args_list])
+            full_report = subprocess.check_output(['pdftotext', str(output), '-'], text=True)
+            self.assertIn('4.0 s observed', full_report)
+            for cycle in ('partial-retest', 'later-candidate-test-7', 'provisional-with-acid', 'provisional-with-mask'):
+                self.assertIn(cycle, full_report)
+            self.assertNotIn('hand-entry-with-no-test', full_report)
+
     def test_report_distinguishes_completed_acid_check_from_early_pickup(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

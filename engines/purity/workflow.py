@@ -3097,7 +3097,7 @@ class ContinuousMonitor(threading.Thread):
 
     def _begin_hand_entry(self, trigger, image, snap, episode=None):
         at = trigger['timestamp']
-        source = dict(snap, pickup_source=(at, image), overlap_trigger_required=False)
+        source = dict(snap, pickup_source=(trigger.get('image_timestamp', at), image), overlap_trigger_required=False)
         if self.active is not None:
             deadline = self._reaction_deadline(self.active)
             previous = self._finish(at, reason='NEXT_JEWEL_PICKUP', enqueue=False)
@@ -3123,6 +3123,19 @@ class ContinuousMonitor(threading.Thread):
         self._phase('CONTACT_POSSIBLE', 'Hand entered the stone. Recording while jewellery evidence is checked.',
                     self.active)
         self._performance_log('hand_entry_activity', dict(activity_id=self.active['id'], **trigger))
+
+    def _handoff_hand_entry(self, trigger, image, snap, episode, proof):
+        entry_at = trigger['timestamp']
+        boundary = entry_at
+        if proof is not None:
+            observed = proof.get('source_timestamps') or (proof.get('ownership_at', entry_at),)
+            boundary = max(entry_at, min(observed))
+        if boundary > entry_at:
+            trigger = dict(trigger, timestamp=boundary, confirmed_at=proof['confirmed_at'],
+                           hand_entry_timestamp=entry_at, image_timestamp=entry_at)
+        self._confirm_hand_entry_return(self.active, before=boundary)
+        self._begin_hand_entry(trigger, image, snap, episode=episode)
+        self._clear_entry_candidates()
 
     @staticmethod
     def _reaction_deadline(activity):
@@ -3185,7 +3198,7 @@ class ContinuousMonitor(threading.Thread):
             if self.active is None:
                 self._begin_hand_entry(trigger, image, snap)
                 self._clear_entry_candidates()
-            else:
+            elif trigger['timestamp'] > self.active['started']:
                 # Pin the source immediately. A distinct jewel can claim
                 # this interval without exporting duplicate footage.
                 self.journal.pin_interval(trigger['pickup_id'], trigger['timestamp']-4.)
@@ -3201,43 +3214,8 @@ class ContinuousMonitor(threading.Thread):
                         else 'Waiting for stone localization. The recording buffer is active.')
 
         active = self.active
-        if (active is not None and active.get('baseline_validation_status') == 'BASELINE_UNVERIFIED'
-                and not active.get('validated_baseline')):
-            # A failed comparison must not keep the next hand entry attached
-            # to the previous recording while waiting for jewel identity.
-            next_entry = None
-            if entry is not None and entry[0]['timestamp'] > active['started']:
-                trigger, image = entry
-                contact = snap.get('contact') or active.get('contact')
-                contact_at = max(active.get('last_contact_ts', -float('inf')),
-                                 (contact or {}).get('timestamp', -float('inf')))
-                if trigger['timestamp']-GOLD_MAX_AGE <= contact_at <= ts:
-                    # A support hand or re-entry during the existing rub
-                    # cannot terminate it merely because a dry baseline is
-                    # still unavailable. A distinct pickup can still hand off.
-                    for side in trigger['trigger_hands']:
-                        if side in self.entry_candidates:
-                            self.entry_candidates[side][2]['support_during_contact'] = True
-                else:
-                    next_entry = (trigger, image, self.live_jewel_evidence.entry_episode(
-                        trigger['timestamp'], trigger['trigger_hands']))
-            elif active.get('baseline_validation_started_at') is not None:
-                # The entry may have arrived while baseline validation was
-                # still pending and failed on the next monitor iteration.
-                next_entry = min(
-                    (candidate for side, candidate in self.entry_candidates.items()
-                     if side in self.hand_entries.present
-                     and not candidate[2].get('support_during_contact')
-                     and candidate[0]['timestamp'] >= active['baseline_validation_started_at']
-                     and active['started'] < candidate[0]['timestamp']
-                     and ts-candidate[0]['timestamp'] <= IDENTITY_WINDOW),
-                    key=lambda candidate: candidate[0]['timestamp'], default=None)
-            if next_entry is not None:
-                trigger, image, episode = next_entry
-                active['issues'].append('A new hand entered the stone before the baseline could be verified; previous activity ended for review.')
-                self._begin_hand_entry(trigger, image, snap, episode=episode)
-                self._clear_entry_candidates()
-                return
+        # A hand entry supplies buffered footage. Pickup or transfer evidence
+        # decides the handoff independently of baseline and acid validation.
         transfers = self.live_jewel_evidence.transfers
         # An entry from the other hand can be support. Give a distinctly
         # identified transfer its own clip before it can name the previous one.
@@ -3267,9 +3245,7 @@ class ContinuousMonitor(threading.Thread):
                 previous_mark = (active.get('mask') or {}).get('photo_timestamp')
                 if (prior_ids or not (active.get('contact') or active.get('mask'))
                         or previous_mark is not None and previous_mark < boundary):
-                    self._confirm_hand_entry_return(active, before=boundary)
-                    self._begin_hand_entry(trigger, image, snap, episode=evidence)
-                    self._clear_entry_candidates()
+                    self._handoff_hand_entry(trigger, image, snap, evidence, pickup_proof)
                     self._confirm_hand_entry_identity(self.active, pickup_proof)
                     return
             candidate, appearance_proof = self.live_jewel_evidence.stone_appearance(
@@ -3281,17 +3257,15 @@ class ContinuousMonitor(threading.Thread):
                     self._discard_entry_candidate(side, 'SAME_JEWEL_CONTINUES')
                     continue
                 previous_mark = (active.get('mask') or {}).get('photo_timestamp')
-                distinct_activity = (previous_id is not None or
-                                     not prior_ids and not (active.get('contact') or active.get('mask')) or
-                                     appearance_proof is not None and previous_mark is not None and previous_mark < boundary)
+                distinct_activity = (appearance_proof is not None and
+                                     (previous_id is not None or
+                                      not prior_ids and not (active.get('contact') or active.get('mask')) or
+                                      previous_mark is not None and previous_mark < boundary))
                 if distinct_activity:
-                    self._confirm_hand_entry_return(active, before=boundary)
-                    self._begin_hand_entry(trigger, image, snap, episode=evidence)
-                    self._clear_entry_candidates()
+                    self._handoff_hand_entry(trigger, image, snap, evidence, appearance_proof)
                     self.active['stone_appearance_candidate'] = candidate
                     self._publish_entry_candidates(self.active, {candidate['jewel_id']}, ts)
-                    if appearance_proof is not None:
-                        self._confirm_hand_entry_identity(self.active, appearance_proof)
+                    self._confirm_hand_entry_identity(self.active, appearance_proof)
                     return
             proof = transfers.resolve(boundary, self.captured_ids)
             old_mark = (active or {}).get('mask') or {}
@@ -3303,11 +3277,31 @@ class ContinuousMonitor(threading.Thread):
                 earlier = transfers.resolve(active['started'], self.captured_ids, before=boundary, mark=old_mark)
                 if earlier is not None and active['jewel_id'] is None:
                     self._confirm_hand_entry_identity(active, earlier)
-            self._confirm_hand_entry_return(active, before=trigger['timestamp'])
-            self._begin_hand_entry(trigger, image, snap, episode=evidence)
-            self._clear_entry_candidates()
+            self._handoff_hand_entry(trigger, image, snap, evidence, proof)
             self._hint_partial_contact(self.active, proof, ts)
             return
+        if sample is not None and self.hand_entries.present and (active is None or active['jewel_id'] is not None):
+            # A hand can remain in the region between tests. A fresh transfer
+            # can supply its own boundary even without a second hand edge.
+            previous_at = self.last_capture_end
+            excluded = self.captured_ids
+            if active is not None:
+                previous_at = (active.get('identity_confirmation') or {}).get('confirmed_at', active['started'])
+                excluded = excluded | {active['jewel_id']}
+            proof = transfers.resolve(max(previous_at, ts-GOLD_MAX_AGE), excluded, require_movement=True)
+            if proof is not None:
+                boundary = proof['source_timestamps'][0]
+                trigger = dict(source='JEWEL_TRANSFER', timestamp=boundary, confirmed_at=proof['confirmed_at'],
+                               image_timestamp=sample[1],
+                               pickup_id=uuid.uuid4().hex, trigger_hands=sorted(self.hand_entries.present),
+                               provisional=True)
+                self._begin_hand_entry(trigger, sample[0], snap)
+                self._clear_entry_candidates()
+                if proof['transfer_kind'] == 'FULL_TRANSFER':
+                    self._confirm_hand_entry_identity(self.active, proof)
+                else:
+                    self._hint_partial_contact(self.active, proof, ts)
+                return
         if active is not None and active['jewel_id'] is None:
             episode = active['_entry_identity']
             identity_at = min(ts, active['acid_onset']) if active.get('acid_onset') is not None else ts
@@ -3393,7 +3387,6 @@ class ContinuousMonitor(threading.Thread):
                 self._performance_log('hand_entry_ownership_conflict', dict(activity_id=active['id'], **proof))
 
         for side, (trigger, image, evidence) in list(self.entry_candidates.items()):
-            boundary = trigger['timestamp']
             proof = self.live_jewel_evidence.resolve(evidence, None, self.captured_ids)
             candidates = {proof['jewel_id']} if proof is not None else set(evidence['rejection']['candidate_ids'])
             if len(candidates) != 1:
@@ -3404,13 +3397,11 @@ class ContinuousMonitor(threading.Thread):
             if candidates & prior_ids:
                 self._discard_entry_candidate(side, 'SAME_JEWEL_CONTINUES')
             elif (not evidence.get('conflicting_arrival')
-                  and (candidates <= evidence['departures'].keys()
-                       or not prior_ids and not (active and (active.get('contact') or active.get('mask'))))):
+                  and (proof is not None or not prior_ids
+                       and not (active and (active.get('contact') or active.get('mask') or active.get('acid_onset') is not None)))):
                 # Start a new provisional activity at this hand's own entry.
                 # Keep the earlier activity's identity and reaction window.
-                self._confirm_hand_entry_return(active, before=boundary)
-                self._begin_hand_entry(trigger, image, snap, episode=evidence)
-                self._clear_entry_candidates()
+                self._handoff_hand_entry(trigger, image, snap, evidence, proof)
                 if proof is not None:
                     proof['transfer_kind'] = 'FULL_TRANSFER'
                     self._confirm_hand_entry_identity(self.active, proof)

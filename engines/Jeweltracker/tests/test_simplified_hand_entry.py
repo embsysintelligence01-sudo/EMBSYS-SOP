@@ -741,26 +741,30 @@ class HandEntryWorkflowTests(unittest.TestCase):
             self.assertEqual('UNASSIGNED', recording_assignment(record)['recording_assignment'])
             self.assertEqual([1], record['recording_candidate_ids'])
 
-    def test_unverified_baseline_releases_recording_on_new_hand_entry(self):
+    def test_confirmed_jewel_keeps_acid_evidence_after_hand_reentry(self):
         with monitor_case() as (monitor, _):
             self.prepare(monitor)
             frame = snap(100.)['frame']
             monitor._begin_hand_entry(*entry(100., 'Left', frame), snap(100.))
             previous = monitor.active
+            monitor._confirm_hand_entry_identity(previous, dict(jewel_id=4, confirmed_at=101.))
             previous.update(baseline_validation_status='BASELINE_UNVERIFIED',
                             baseline_rejection_reason='NO_VALIDATED_DRY_COMPARISON')
-            monitor._hand_entry_cue.return_value = entry(104., 'Right', frame)
+            monitor.hand_entries.present.update(('Left', 'Right'))
+            monitor._hand_entry_cue.return_value = entry(104., 'Left', frame)
             monitor._select_hand_entry_cycle(snap(104.), STONE)
-            self.assertIsNot(previous, monitor.active)
-            self.assertEqual(104., previous['finished'])
-            self.assertEqual('BASELINE_UNVERIFIED', previous['baseline_validation_status'])
-            self.assertEqual('NEXT_JEWEL_PICKUP', previous['close_reason'])
-            self.assertIsNone(monitor.active['jewel_id'])
-            self.assertEqual(104., monitor.active['started'])
-            self.assertFalse(monitor.entry_candidates)
-            monitor._queue_finalization.assert_called_once_with(previous)
+            self.assertIs(previous, monitor.active)
+            monitor._retain_acid_scan(monitor.active, 104.2, [dict(bbox=(140, 130, 150, 145), confidence=.9)], frame)
+            record = monitor._record(monitor.active)
+            self.assertEqual(4, record['jewel_id'])
+            self.assertEqual('BASELINE_UNVERIFIED', record['baseline_validation_status'])
+            self.assertEqual('DETECTED_UNVERIFIED', record['acid_status'])
+            self.assertEqual(104.2, record['possible_acid_first_at'])
+            self.assertIsNone(record['prediction'])
+            self.assertFalse(monitor.acid_cancellations[previous['id']].is_set())
+            monitor._queue_finalization.assert_not_called()
 
-    def test_pending_hand_entry_releases_recording_when_baseline_validation_fails(self):
+    def test_pending_hand_entry_keeps_recording_when_baseline_validation_fails(self):
         with monitor_case() as (monitor, _):
             self.prepare(monitor)
             frame = snap(100.)['frame']
@@ -774,9 +778,32 @@ class HandEntryWorkflowTests(unittest.TestCase):
             previous['baseline_validation_status'] = 'BASELINE_UNVERIFIED'
             monitor._hand_entry_cue.return_value = None
             monitor._select_hand_entry_cycle(snap(103.3), STONE)
-            self.assertIsNot(previous, monitor.active)
+            self.assertIs(previous, monitor.active)
+            self.assertIsNone(previous['finished'])
+            self.assertIn('Right', monitor.entry_candidates)
+            monitor._queue_finalization.assert_not_called()
+
+    def test_new_jewel_can_take_over_while_a_hand_stays_on_stone(self):
+        with monitor_case() as (monitor, _):
+            self.prepare(monitor)
+            frame = snap(100.)['frame']
+            monitor._begin_hand_entry(*entry(100., 'Right', frame), snap(100.))
+            previous = monitor.active
+            monitor._confirm_hand_entry_identity(previous, dict(jewel_id=4, confirmed_at=101.))
+            previous['baseline_validation_status'] = 'BASELINE_UNVERIFIED'
+            monitor.hand_entries.present.add('Right')
+            evidence = monitor.live_jewel_evidence
+            register(evidence, 102.6, (2, HOME))
+            follow(transfer_sample(102.7, (2, HOME, (2, .95))), evidence)
+            for at, box in ((103., ON_STONE), (103.2, (149, 135, 169, 155))):
+                sample = transfer_sample(at, (2, box, (2, .95)))
+                monitor._select_hand_entry_cycle(dict(snap(at), gold_sample=sample), STONE)
+                if at == 103.:
+                    self.assertIs(previous, monitor.active)
             self.assertEqual(103., previous['finished'])
-            self.assertEqual(103., monitor.active['started'])
+            self.assertEqual(4, previous['jewel_id'])
+            self.assertEqual(2, monitor.active['jewel_id'])
+            self.assertEqual('JEWEL_TRANSFER', monitor.active['recording_trigger']['source'])
             monitor._queue_finalization.assert_called_once_with(previous)
 
     def test_confirms_hidden_jewel_from_home_departure_and_rubbing(self):
@@ -925,17 +952,18 @@ class HandEntryWorkflowTests(unittest.TestCase):
             register(monitor.live_jewel_evidence, 102.4, (2, HOME))
             follow(moved_gold(102.6, 2), monitor.live_jewel_evidence)
             follow(moved_gold(102.8, 2), monitor.live_jewel_evidence)
-            monitor._hand_entry_cue.return_value = entry(103., 'Right', frame)
+            monitor._hand_entry_cue.return_value = entry(102.9, 'Right', frame)
+            monitor._select_hand_entry_cycle(snap(102.9), STONE)
+            self.assertIs(previous, monitor.active)
+            monitor._hand_entry_cue.return_value = None
             sample = gold(103., (2, ON_STONE, (2, .9)))
             monitor._select_hand_entry_cycle(dict(snap(103), gold_sample=sample), STONE)
-            self.assertIsNot(previous, monitor.active)
-            self.assertIsNone(monitor.active['jewel_id'])
-            self.assertEqual([2], monitor.active['recording_candidate_ids'])
+            self.assertIs(previous, monitor.active)
             self.assertEqual(1, previous['jewel_id'])
-            monitor._hand_entry_cue.return_value = None
             sample = gold(103.2, (2, ON_STONE, (2, .9)))
             monitor._select_hand_entry_cycle(dict(snap(103.2), gold_sample=sample), STONE)
             self.assertEqual(2, monitor.active['jewel_id'])
+            self.assertEqual(102.9, monitor.active['recording_trigger']['hand_entry_timestamp'])
             self.assertEqual(103., monitor.active['started'])
             self.assertEqual([previous], monitor.detached_reactions)
             self.assertEqual(107., previous['reaction_monitor_until'])
