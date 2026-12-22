@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMBSYS | Tailnet Call Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101b24;color:#e8eff3;font:16px system-ui,sans-serif}main{max-width:1040px;margin:auto;padding:32px 20px}h1{font-size:28px;margin:0 0 8px}p{color:#a8bccb;line-height:1.6}.panels{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:20px 0}section{background:#1a2a36;padding:14px;border:1px solid #2d4352;border-radius:12px}video{width:100%;aspect-ratio:16/9;display:block;background:#060d12;border-radius:7px;object-fit:contain}h2{font-size:15px;margin:0 0 10px}button,input{font:inherit;border-radius:7px;padding:11px 15px;border:1px solid #445866}button{background:#243946;color:#fff;cursor:pointer}button:disabled{opacity:.45;cursor:default}#join{background:#187650}#end{background:#963e44}input{background:#1a2a36;color:#fff;max-width:100%}.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}#status{padding:10px 0;color:#91e2b9;font-weight:600}small{color:#a8bccb}@media(max-width:650px){.panels{grid-template-columns:1fr}}
+</style></head>
+<body><main>
+<h1>EMBSYS | Tailnet Call Lab</h1>
+<p>Private two-device audio and video test. Use fictional test material only.</p>
+<div class="controls"><label for="code">Room code</label><input type="password" id="code" autocomplete="off"><button id="join">Join call</button><button id="end" disabled>End call</button></div>
+<div id="status" role="status">Ready to join.</div>
+<div class="panels">
+<section><h2>Your camera</h2><video id="local" autoplay muted playsinline></video></section>
+<section><h2>Remote camera and audio</h2><video id="remote" autoplay playsinline></video></section>
+</div>
+<div class="controls"><button id="mic" disabled>Mute microphone</button><button id="cam" disabled>Turn camera off</button><button id="play">Play remote audio/video</button></div>
+<p><small>Use headphones to avoid acoustic feedback. If the call connects but playback is blocked, click Play remote audio/video.</small></p>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let pc = null, ws = null, stream = null, incoming = null, starting = false;
+let pending = [], chain = Promise.resolve();
+let generation = 0;
+const status = message => $("status").textContent = message;
+function controls(active) {
+  $("join").disabled = active || starting;
+  $("end").disabled = !active;
+  $("mic").disabled = $("cam").disabled = !active;
+}
+function stop(message) {
+  generation++;
+  if (ws) { ws.onclose = null; ws.close(); }
+  if (pc) { pc.onconnectionstatechange = null; pc.close(); }
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  ws = pc = stream = incoming = null;
+  pending = []; starting = false;
+  $("local").srcObject = $("remote").srcObject = null;
+  $("mic").textContent = "Mute microphone";
+  $("cam").textContent = "Turn camera off";
+  controls(false); status(message);
+}
+function send(msg) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+async function handle(msg, g) {
+  if (g !== generation || !pc) return;
+  if (msg.type === "error" || msg.type === "left") {
+    stop(msg.message || "Other participant left. Join again to restart."); return;
+  }
+  const p = pc;
+  if (msg.type === "start") {
+    await p.setLocalDescription(await p.createOffer());
+    if (g === generation) send({type:"offer", sdp:p.localDescription.sdp});
+  } else if (msg.type === "offer" || msg.type === "answer") {
+    await p.setRemoteDescription({type:msg.type,sdp:msg.sdp});
+    if (g !== generation) return;
+    for (const candidate of pending.splice(0)) await p.addIceCandidate(candidate);
+    if (msg.type === "offer") {
+      await p.setLocalDescription(await p.createAnswer());
+      if (g === generation) send({type:"answer",sdp:p.localDescription.sdp});
+    }
+  } else if (msg.type === "candidate") {
+    if (p.remoteDescription) await p.addIceCandidate(msg.candidate);
+    else pending.push(msg.candidate);
+  }
+}
+$("join").onclick = async () => {
+  if (starting || pc) return;
+  const code = $("code").value.trim();
+  if (!code) { status("Enter the room code printed by the server."); return; }
+  starting = true; controls(false);
+  const g = ++generation;
+  try {
+    if (!navigator.mediaDevices) throw Error("Camera and microphone require trusted HTTPS or localhost.");
+    status("Waiting for camera and microphone permission...");
+    const media = await navigator.mediaDevices.getUserMedia({
+      video:{width:{ideal:1280},height:{ideal:720},frameRate:{ideal:20,max:30}},
+      audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}
+    });
+    if (g !== generation) { media.getTracks().forEach(t=>t.stop()); return; }
+    stream = media;
+    $("local").srcObject = stream;
+    incoming = new MediaStream(); $("remote").srcObject = incoming;
+    // No external STUN/TURN server in the initial private-network test.
+    pc = new RTCPeerConnection({iceServers:[]});
+    stream.getTracks().forEach(t=>pc.addTrack(t,stream));
+    pc.ontrack = e => {
+      if (g !== generation) return;
+      incoming.addTrack(e.track);
+      $("remote").play().catch(()=>status("Remote stream available; click Play remote audio/video."));
+    };
+    pc.onicecandidate = e => { if (g === generation && e.candidate) send({type:"candidate",candidate:e.candidate.toJSON()}); };
+    pc.onconnectionstatechange = () => {
+      if (g !== generation || !pc) return;
+      status("Media connection: " + pc.connectionState);
+      if (pc.connectionState === "failed") status("Media connection failed. End call and check ICE/firewall/Tailnet paths.");
+    };
+    const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(scheme+"//"+location.host+"/signal?code="+encodeURIComponent(code));
+    chain=Promise.resolve();
+    ws.onopen = () => { if(g===generation) status("Joined. Waiting for the second device..."); };
+    ws.onmessage = event => {
+      chain = chain.then(()=>handle(JSON.parse(event.data),g)).catch(e=>{
+        if(g===generation) stop("Signaling error: "+e.message);
+      });
+    };
+    ws.onclose = () => { if(g===generation) stop("Signaling disconnected."); };
+    ws.onerror = () => { if(g===generation) stop("Unable to connect to signaling server."); };
+    starting = false; controls(true);
+  } catch(e) {
+    if (g===generation) stop("Could not join: "+e.message);
+  }
+};
+$("end").onclick = () => stop("Call ended.");
+$("mic").onclick = () => {
+  const t=stream?.getAudioTracks()[0]; if(!t)return;
+  t.enabled=!t.enabled; $("mic").textContent=t.enabled?"Mute microphone":"Unmute microphone";
+};
+$("cam").onclick = () => {
+  const t=stream?.getVideoTracks()[0]; if(!t)return;
+  t.enabled=!t.enabled; $("cam").textContent=t.enabled?"Turn camera off":"Turn camera on";
+};
+$("play").onclick=()=> $("remote").play().catch(e=>status("Playback unavailable: "+e.message));
+window.addEventListener("pagehide",()=>{ if(ws)ws.close(); if(pc)pc.close(); if(stream)stream.getTracks().forEach(t=>t.stop()); });
+</script>
+</main></body></html>

@@ -38,6 +38,7 @@ class EngineProcess:
                 env.pop("QT_QPA_PLATFORM", None)
             env["EMBSYS_RUNTIME"] = str(self.controller.settings.runtime)
             env["EMBSYS_REPLAY_SOURCE"] = self.controller.settings.replay_source
+            env["EMBSYS_SHARED_CAMERA_SOCKET"] = self.controller.settings.shared_camera_socket
             self.process = subprocess.Popen(
                 [
                     str(interpreter(mode)),

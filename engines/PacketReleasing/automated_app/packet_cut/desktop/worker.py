@@ -69,6 +69,7 @@ class PacketWorker(QThread):
         visualization: bool = True,
         manual_roi: Optional[Tuple[int, int, int, int]] = None,
         empty_reference: Optional[np.ndarray] = None,
+        shared_capture=None,
     ) -> None:
         super().__init__(parent)
         self.camera_id = camera_id
@@ -83,6 +84,7 @@ class PacketWorker(QThread):
             model_manager if model_manager is not None else UnifiedModelManager(self.wf_cfg)
         )
         self.frame_provider = frame_provider
+        self.shared_capture = shared_capture
         self.operational_frame_at = 0.
         self.operational_processed_at = 0.
         self.frame_interval_sec = max(0.005, float(frame_interval_sec))
@@ -218,9 +220,13 @@ class PacketWorker(QThread):
 
             # 3. Open single camera stream and start session showing "Clear the testbed."
             self.pipeline.start_session()
-            cap = self._open_camera()
+            if self.shared_capture is None:
+                cap = self._open_camera()
             live_source = isinstance(self.camera_id, int) or str(self.camera_id).startswith(('/dev/video', 'rtsp://', 'http://', 'https://'))
-            if self.pipe_cfg.pass_by and self.frame_provider is None and live_source:
+            if self.shared_capture is not None:
+                capture = self.shared_capture
+                capture.start()
+            elif self.pipe_cfg.pass_by and self.frame_provider is None and live_source:
                 capture = LatestFrameCapture(cap, (lambda frame: self.frame_ready.emit(_bgr_to_qimage(frame))) if self.visualization else None)
                 capture.start()
             if self.manual_roi is not None:
@@ -310,9 +316,9 @@ class PacketWorker(QThread):
                 instant_rate = 1 / max(cadence, .001)
                 analysis_rate = instant_rate if analysis_rate is None else .75 * analysis_rate + .25 * instant_rate
                 self.analysis_fps = analysis_rate
-                if capture is None and self.visualization:
+                if self.visualization and (capture is None or self.shared_capture is not None):
                     self.frame_ready.emit(_bgr_to_qimage(preview))
-                elif capture is not None:
+                if capture is not None:
                     snap.system_monitoring['camera_status'] = (
                         f'LIVE {capture.preview_rate:.0f} fps | checks {analysis_rate:.1f} fps'
                     )

@@ -13,7 +13,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from app.config import JEWEL, PACKET, RELEASING
-from services.ownership import CameraOwnership, RecordedSourceOwnership
+from services.ownership import CameraOwnership, ExclusiveLock, RecordedSourceOwnership
 from services.evidence import publish
 
 
@@ -35,7 +35,13 @@ def main():
     messages = queue.Queue(maxsize=32)
     write_lock = threading.Lock()
     replay=os.environ.get('EMBSYS_REPLAY_SOURCE')
-    camera = RecordedSourceOwnership(replay) if replay else CameraOwnership()
+    if replay:
+        camera = RecordedSourceOwnership(replay)
+    elif shared_socket := os.environ.get("EMBSYS_SHARED_CAMERA_SOCKET"):
+        # Serialize SOP attempts while the agent owns the physical camera.
+        camera = ExclusiveLock(Path(shared_socket).with_suffix(".sop.lock"))
+    else:
+        camera = CameraOwnership()
 
     class Host(QtCore.QObject):
         def __init__(self):

@@ -1,0 +1,14 @@
+{
+  "sop_camera": "bench",
+  "cameras": [
+    {
+      "id": "bench",
+      "label": "Appraisal bench",
+      "appraiser": "Appraiser name",
+      "source": 0,
+      "resolution": "1920x1080",
+      "fps": 30,
+      "antiflicker": {"enabled": true, "mains_hz": 50, "shutter_denom": 50, "brightness": 96, "gain": 0}
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>TVS Credit Central Monitoring</title>
+  <link rel="stylesheet" href="/monitoring-assets/dashboard.css">
+  <script type="module" src="/monitoring-assets/dashboard.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><strong>TVS Credit</strong><span>Central Monitoring</span></div>
+    <div class="top-actions"><span id="connection" class="pill">Connecting</span><button id="logout" hidden>Sign out</button></div>
+  </header>
+  <main>
+    <section id="login" class="login panel" hidden>
+      <h1 id="login-title"></h1>
+      <form id="login-form">
+        <label for="access-key">Access key</label>
+        <input id="access-key" autocomplete="current-password" type="password" required>
+        <button class="primary">Sign in</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <section id="workspace" class="workspace" hidden>
+      <aside class="sidebar panel" id="inventory" hidden>
+        <div class="heading"><h2>Devices</h2><span id="online-count" class="pill"></span></div>
+        <label for="search">Search branch or machine</label>
+        <input id="search" type="search" placeholder="Search devices">
+        <label for="appraisers">Appraiser</label>
+        <select id="appraisers"><option value="">All appraisers</option></select>
+        <ul id="devices" class="devices"></ul>
+        <form id="device-settings" hidden>
+          <label for="device-name">Selected device label</label>
+          <input id="device-name" maxlength="100" required>
+          <div class="device-settings-actions">
+            <button type="submit">Save label</button>
+            <button type="button" id="device-toggle"></button>
+          </div>
+        </form>
+      </aside>
+
+      <section class="monitor">
+        <div class="heading main-heading">
+          <div><h1 id="workspace-title">Live monitoring</h1><p id="workspace-subtitle"></p></div>
+          <div id="layouts" class="segmented" aria-label="Camera layout" hidden>
+            <button data-layout="1" aria-pressed="true">Single</button>
+            <button data-layout="2" aria-pressed="false">Dual</button>
+            <button data-layout="4" aria-pressed="false">Grid</button>
+          </div>
+        </div>
+        <div id="tiles" class="tiles" data-layout="1"></div>
+        <section id="branch-summary" class="panel branch-summary" hidden>
+          <h2>Machine status</h2><div id="branch-cameras" class="branch-cameras"></div>
+        </section>
+        <section id="device-controls" class="panel controls" hidden>
+          <div class="heading"><h2 id="control-title">Device controls</h2><span id="control-status" class="pill"></span></div>
+          <div class="control-grid" id="control-grid"></div>
+          <p id="metrics" class="muted"></p>
+        </section>
+        <div id="call" class="call panel" hidden>
+          <div><h2 id="call-title">Audio call</h2><p id="call-state" role="status"></p></div>
+          <div class="call-buttons"><button id="accept" class="primary" hidden>Accept</button><button id="hangup">End call</button></div>
+          <audio id="remote-audio" autoplay></audio>
+        </div>
+      </section>
+    </section>
+    <div id="notice" class="notice" role="status" hidden></div>
+  </main>
+</body>
+</html>

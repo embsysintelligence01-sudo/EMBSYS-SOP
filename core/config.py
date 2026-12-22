@@ -23,6 +23,19 @@ class Settings:
     initialization_timeout: float = 45.0
     readiness_frame_max_age: float = 2.5
     preload_next: bool = True
+    inference_gate: str = ""
+    shared_camera_socket: str = ""
+
+    def inference_enabled(self):
+        if not self.inference_gate:
+            return True
+        import json
+
+        try:
+            value = json.loads(Path(self.inference_gate).read_text())
+            return isinstance(value, dict) and value.get("enabled") is True
+        except (OSError, ValueError):
+            return False
 
     @classmethod
     def load(cls, **overrides):
@@ -30,8 +43,14 @@ class Settings:
         values = tomllib.loads(path.read_text()) if path.exists() else {}
         values.update({k: v for k, v in overrides.items() if v is not None})
         values["token"] = os.environ.get("EMBSYS_API_TOKEN", values.get("token", ""))
+        values["inference_gate"] = os.environ.get("EMBSYS_INFERENCE_GATE", "")
+        values["shared_camera_socket"] = os.environ.get("EMBSYS_SHARED_CAMERA_SOCKET", "")
         result = cls(**values)
         result.runtime = Path(result.runtime).resolve()
+        if result.shared_camera_socket and result.replay_source:
+            raise ValueError("Unset EMBSYS_SHARED_CAMERA_SOCKET when using a recorded replay")
+        if bool(result.inference_gate) != bool(result.shared_camera_socket):
+            raise ValueError("Set both EMBSYS_INFERENCE_GATE and EMBSYS_SHARED_CAMERA_SOCKET for branch monitoring")
         if (
             result.host not in ("127.0.0.1", "localhost", "::1")
             and len(result.token) < 32

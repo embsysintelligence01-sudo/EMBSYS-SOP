@@ -1,0 +1,17 @@
+[Unit]
+Description=TVS Credit branch camera and recording agent
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/.local/share/tvs-monitoring/source
+EnvironmentFile=%h/.config/tvs-monitoring/branch.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/.local/share/tvs-monitoring/branch-venv/bin/python -m monitoring.agent
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=50
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

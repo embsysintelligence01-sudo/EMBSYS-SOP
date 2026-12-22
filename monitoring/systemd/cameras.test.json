@@ -1,0 +1,6 @@
+{
+  "sop_camera": "bench",
+  "cameras": [
+    {"id": "bench", "label": "Bench", "appraiser": "Test appraiser", "source": "test", "resolution": "640x360", "fps": 20}
+  ]
+}

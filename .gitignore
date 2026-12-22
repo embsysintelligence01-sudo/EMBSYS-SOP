@@ -105,6 +105,8 @@ core.[0-9]*
 # Production private service settings and certificates.
 configs/service.env
 /deployment/certificates/
+/branch.env
+/central.env
 
 # Ignore environment directories and compatibility links alike.
 **/.venv*

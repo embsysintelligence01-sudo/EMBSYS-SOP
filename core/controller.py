@@ -63,8 +63,10 @@ class Controller:
                 host, event = self.events.get(timeout=0.2)
                 with self.lock:
                     self.engine_event(host, event)
+                    self._apply_inference_gate()
             except queue.Empty:
                 with self.lock:
+                    self._apply_inference_gate()
                     self._expire_idle()
                     self._prepare_next()
                     if time.monotonic() - self.last_recovery > 5:
@@ -89,8 +91,20 @@ class Controller:
                 )
             return self.store.enqueue(loan_id, engines)
 
+    def _apply_inference_gate(self):
+        if self.settings.inference_enabled():
+            return
+        if self.active and self.active["status"] in ("STARTING", "RUNNING"):
+            try:
+                self._stop("STOP")
+            except (OSError, RuntimeError) as exc:
+                self.fault = f"Could not stop the active engine: {exc}"
+        for host, _ in self.idle_hosts:
+            host.close()
+        self.idle_hosts.clear()
+
     def _prepare_next(self):
-        if not self.settings.preload_next or self.active or self.stopping:
+        if not self.settings.preload_next or self.active or self.stopping or not self.settings.inference_enabled():
             return
         activity = self.store.next_activity()
         if (
@@ -173,6 +187,7 @@ class Controller:
             )
             ready = bool(
                 next_row
+                and self.settings.inference_enabled()
                 and not active
                 and not self.fault
                 and not interrupted

@@ -192,7 +192,10 @@ def create_app(controller):
 
     @app.get("/api/hardware")
     def hardware():
-        return dict(controller.state(), controller_epoch=controller_epoch)
+        state = dict(controller.state(), controller_epoch=controller_epoch)
+        if controller.settings.shared_camera_socket:
+            state.update(shared_camera=True, live_inference_enabled=controller.settings.inference_enabled())
+        return state
 
     @app.post("/api/queue", status_code=201)
     def enqueue(body: QueueRequest):

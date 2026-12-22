@@ -44,7 +44,7 @@ class PacketWorker(QtCore.QThread):
     failed = QtCore.pyqtSignal(str)
 
     def __init__(self, source, roi, parent=None, *, handoff=None, output_root=None, visualization=True, central_reports=False,
-                 trigger_mode='Current Logic'):
+                 trigger_mode='Current Logic', grabber_factory=None):
         super().__init__(parent)
         if trigger_mode not in MODES:
             raise ValueError('Unknown packet trigger mode')
@@ -66,6 +66,7 @@ class PacketWorker(QtCore.QThread):
         self.capture = True
         self.tracker = None
         self.grabber = None
+        self.grabber_factory = grabber_factory or make_grabber
         self.last_frame = None
         self.last_t = None
         self.sealing_start = None
@@ -179,7 +180,7 @@ class PacketWorker(QtCore.QThread):
                 # Record from the first packet frame even without any assignable ID.
                 recorder.enabled.set()
             camera = self.handoff["worker"].camera if self.handoff else tracker_camera(self.source)
-            self.grabber = make_grabber(self.source, camera)
+            self.grabber = self.grabber_factory(self.source, camera)
             self.grabber.on_frame = recorder.offer
             if self.handoff:
                 self.flow = PackingFlow([tr.id for tr in self.tracker.tracks])

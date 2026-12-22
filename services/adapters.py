@@ -123,6 +123,11 @@ class PledgeAdapter:
         aid = message["attempt_id"]
         directory = Path(message["directory"])
         source, camera, roi = self.source_settings()
+        grabber_factory = None
+        if os.environ.get("EMBSYS_SHARED_CAMERA_SOCKET"):
+            from monitoring.shared_frames import SharedGrabber
+
+            grabber_factory = SharedGrabber
         if os.environ.get("EMBSYS_REPLAY_SOURCE"):
             from engines.sealing.camera import VideoFileGrabber
 
@@ -137,7 +142,7 @@ class PledgeAdapter:
             self.tracker.CAPTURE_DIR = str(directory / "purity")
             from shared.camera.resolution import REFERENCE_SIZE
             from engines.purity.selective_recovery import RECOVERY_MODES
-            from engines.purity.tracking_optimization import ExperimentalConfiguration
+            from engines.purity.tracking_optimization import EVIDENCE_MODES, ExperimentalConfiguration
 
             if not self.debug and isinstance(source, int):
                 camera = dict(camera, resolution="1920x1080")
@@ -154,6 +159,7 @@ class PledgeAdapter:
                 visualization=self.debug,
                 prepared_models=self.prepared,
                 calibration_size=REFERENCE_SIZE,
+                grabber_factory=grabber_factory,
             )
             worker.identity_extractor = self.prepared.pop("identity_extractor", None)
             worker.require_pickup_ownership = True
@@ -166,6 +172,7 @@ class PledgeAdapter:
             publish(directory / "purity-runtime.json", dict(
                 schema="embsys.purity-runtime.v1",
                 source_type="FILE" if os.environ.get("EMBSYS_REPLAY_SOURCE")
+                            else "SHARED" if grabber_factory
                             else "USB" if isinstance(source, int) else "RTSP",
                 requested_resolution=camera.get("resolution"),
                 calibration_size=REFERENCE_SIZE,
@@ -222,6 +229,7 @@ class PledgeAdapter:
                 output_root=directory / "sealing",
                 visualization=self.debug,
                 central_reports=True,
+                grabber_factory=grabber_factory,
             )
             worker.notice.connect(lambda text: self.notice(aid, text))
             worker.failed.connect(lambda text: self.failed(aid, text))
@@ -578,6 +586,11 @@ class ReleaseAdapter:
         )
         self.current = message
         aid = message["attempt_id"]
+        shared_capture = None
+        if os.environ.get("EMBSYS_SHARED_CAMERA_SOCKET"):
+            from monitoring.shared_frames import SharedGrabber
+
+            shared_capture = SharedGrabber()
         self.worker = PacketWorker(
             source,
             device="cpu",
@@ -585,6 +598,7 @@ class ReleaseAdapter:
             pipeline_config=pipe,
             manual_roi=tuple(roi),
             visualization=self.debug,
+            shared_capture=shared_capture,
         )
         self.worker.acquisition_stopped.connect(self.release)
         self.worker.error.connect(self.error)
